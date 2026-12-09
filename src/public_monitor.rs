@@ -2,7 +2,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::json;
 use sqlx::{FromRow, PgPool};
 use rand::{rngs::OsRng, RngCore};
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 use crate::sources::{PublicProfile, SourceAdapter, SourceFailure};
@@ -13,7 +13,9 @@ struct DueCreator {
     username: String,
     display_name: Option<String>,
     last_polled_at: Option<DateTime<Utc>>,
+    last_successful_poll_at: Option<DateTime<Utc>>,
     monitoring_started_at: Option<DateTime<Utc>>,
+    poll_lease_until: Option<DateTime<Utc>>,
     poll_failures: i32,
 }
 
@@ -99,7 +101,7 @@ fn should_emit(first_sync: bool, monitoring_started_at: Option<&DateTime<Utc>>, 
 }
 
 async fn ingest_profile(db: &PgPool, creator: &DueCreator, profile: PublicProfile, source_key: &str, poll_interval: Duration) -> anyhow::Result<usize> {
-    let first_sync = creator.last_polled_at.is_none();
+    let first_sync = creator.last_successful_poll_at.is_none();
     let mut inserted = 0usize;
     let mut tx = db.begin().await?;
     for video in profile.videos {
@@ -138,14 +140,20 @@ async fn ingest_profile(db: &PgPool, creator: &DueCreator, profile: PublicProfil
     let mut rng = OsRng;
     let jitter_seconds = (rng.next_u32() % 61) as i64;
     let next_poll_seconds = poll_interval.as_secs().max(60) as i64 + jitter_seconds;
-    sqlx::query("UPDATE creators SET display_name=COALESCE($2,display_name),last_polled_at=NOW(),last_successful_poll_at=NOW(),next_poll_at=NOW()+($3*INTERVAL '1 second'),poll_lease_until=NULL,poll_failures=0,last_error=NULL WHERE id=$1")
-        .bind(creator.id).bind(profile.display_name).bind(next_poll_seconds).execute(db).await?;
+    let Some(lease_until) = creator.poll_lease_until else {
+        anyhow::bail!("claimed creator poll has no lease deadline");
+    };
+    let completed = sqlx::query("UPDATE creators SET display_name=COALESCE($2,display_name),last_polled_at=NOW(),last_successful_poll_at=NOW(),next_poll_at=NOW()+($3*INTERVAL '1 second'),poll_lease_until=NULL,poll_failures=0,last_error=NULL WHERE id=$1 AND poll_lease_until=$4")
+        .bind(creator.id).bind(profile.display_name).bind(next_poll_seconds).bind(lease_until).execute(db).await?;
+    if completed.rows_affected() == 0 {
+        tracing::warn!(creator=%creator.username, "public profile poll completed after its lease was replaced; completion state was not overwritten");
+    }
     Ok(inserted)
 }
 
 async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], poll_interval: Duration) -> anyhow::Result<()> {
     let Some(creator) = sqlx::query_as::<_, DueCreator>(
-        "UPDATE creators SET poll_lease_until=NOW()+INTERVAL '2 minutes' WHERE id=$1 AND enabled=TRUE AND next_poll_at<=NOW() AND (poll_lease_until IS NULL OR poll_lease_until<NOW()) RETURNING id,username,display_name,last_polled_at,monitoring_started_at,poll_failures"
+        "UPDATE creators SET poll_lease_until=NOW()+INTERVAL '2 minutes' WHERE id=$1 AND enabled=TRUE AND next_poll_at<=NOW() AND (poll_lease_until IS NULL OR poll_lease_until<NOW()) RETURNING id,username,display_name,last_polled_at,last_successful_poll_at,monitoring_started_at,poll_lease_until,poll_failures"
     ).bind(creator.id).fetch_optional(db).await? else { return Ok(()); };
     let mut last_error = None;
     let mut empty_feed_candidate: Option<(PublicProfile, String)> = None;
@@ -166,7 +174,7 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
                     continue;
                 }
                 let count = ingest_profile(db, &creator, profile, &source_key, poll_interval).await?;
-                tracing::info!(creator=%creator.username, source=%source_key, new_videos=count, first_sync=creator.last_polled_at.is_none(), "public TikTok profile synchronized");
+                tracing::info!(creator=%creator.username, source=%source_key, new_videos=count, first_sync=creator.last_successful_poll_at.is_none(), "public TikTok profile synchronized");
                 return Ok(());
             }
             Err(error) => {
@@ -184,8 +192,15 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
         return Ok(());
     }
     let message = last_error.unwrap_or_else(|| "all configured sources are in cooldown".to_owned());
-    sqlx::query("UPDATE creators SET poll_lease_until=NULL,poll_failures=poll_failures+1,next_poll_at=NOW()+($2*INTERVAL '1 second'),last_error=$3 WHERE id=$1")
-        .bind(creator.id).bind(retry_seconds(creator.poll_failures)).bind(message.chars().take(1000).collect::<String>()).execute(db).await?;
+    let Some(lease_until) = creator.poll_lease_until else {
+        tracing::warn!(creator=%creator.username, "cannot record poll failure because the claimed lease is missing");
+        return Ok(());
+    };
+    let failed = sqlx::query("UPDATE creators SET poll_lease_until=NULL,poll_failures=poll_failures+1,next_poll_at=NOW()+($2*INTERVAL '1 second'),last_error=$3 WHERE id=$1 AND poll_lease_until=$4")
+        .bind(creator.id).bind(retry_seconds(creator.poll_failures)).bind(message.chars().take(1000).collect::<String>()).bind(lease_until).execute(db).await?;
+    if failed.rows_affected() == 0 {
+        tracing::warn!(creator=%creator.username, "public profile poll failed after its lease was replaced; failure state was not overwritten");
+    }
     Ok(())
 }
 
@@ -195,39 +210,61 @@ pub async fn run(db: PgPool, sources: Vec<SourceAdapter>, poll_interval: Duratio
         return;
     }
     let sources = Arc::new(sources);
+    let mut ticker = tokio::time::interval(Duration::from_secs(5));
+    let mut tasks: JoinSet<(Uuid, anyhow::Result<()>)> = JoinSet::new();
+    let mut running_ids = HashSet::new();
+
     loop {
-        let due = sqlx::query_as::<_, DueCreator>(
-            "SELECT id,username,display_name,last_polled_at,monitoring_started_at,poll_failures FROM creators WHERE enabled=TRUE AND next_poll_at<=NOW() AND (poll_lease_until IS NULL OR poll_lease_until<NOW()) ORDER BY next_poll_at,created_at LIMIT 32"
-        ).fetch_all(&db).await;
-        match due {
-            Ok(creators) => {
-                let mut tasks = JoinSet::new();
-                for creator in creators {
-                    while tasks.len() >= 8 {
-                        match tasks.join_next().await {
-                            Some(Ok(Ok(()))) => {}
-                            Some(Ok(Err(error))) => tracing::error!(%error, "public profile polling failed"),
-                            Some(Err(error)) => tracing::error!(%error, "public profile polling task failed"),
-                            None => break,
+        tokio::select! {
+            _ = ticker.tick() => {
+                if tasks.len() >= 8 {
+                    continue;
+                }
+                let active_ids = running_ids.iter().copied().collect::<Vec<_>>();
+                let due = sqlx::query_as::<_, DueCreator>(
+                    "SELECT id,username,display_name,last_polled_at,last_successful_poll_at,monitoring_started_at,poll_lease_until,poll_failures FROM creators WHERE enabled=TRUE AND next_poll_at<=NOW() AND (poll_lease_until IS NULL OR poll_lease_until<NOW()) AND NOT (id = ANY($1)) ORDER BY next_poll_at,created_at LIMIT 32"
+                ).bind(active_ids).fetch_all(&db).await;
+
+                match due {
+                    Ok(creators) => {
+                        for creator in creators {
+                            if tasks.len() >= 8 {
+                                break;
+                            }
+                            let creator_id = creator.id;
+                            if !running_ids.insert(creator_id) {
+                                continue;
+                            }
+                            let task_db = db.clone();
+                            let task_sources = sources.clone();
+                            tasks.spawn(async move {
+                                let result = poll_one(&task_db, creator, task_sources.as_slice(), poll_interval).await;
+                                (creator_id, result)
+                            });
                         }
                     }
-                    let task_db = db.clone();
-                    let task_sources = sources.clone();
-                    tasks.spawn(async move {
-                        poll_one(&task_db, creator, task_sources.as_slice(), poll_interval).await
-                    });
-                }
-                while let Some(result) = tasks.join_next().await {
-                    match result {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => tracing::error!(%error, "public profile polling failed"),
-                        Err(error) => tracing::error!(%error, "public profile polling task failed"),
-                    }
+                    Err(error) => tracing::error!(%error, "could not load public profiles due for polling"),
                 }
             }
-            Err(error) => tracing::error!(%error, "could not load public profiles due for polling"),
+            result = tasks.join_next(), if !tasks.is_empty() => {
+                match result {
+                    Some(Ok((creator_id, Ok(())))) => {
+                        running_ids.remove(&creator_id);
+                    }
+                    Some(Ok((creator_id, Err(error)))) => {
+                        running_ids.remove(&creator_id);
+                        tracing::error!(%error, %creator_id, "public profile polling failed");
+                    }
+                    Some(Err(error)) => {
+                        // A panicked task may leave its lease until expiry. Clear the
+                        // in-memory guard; PostgreSQL remains the source of truth.
+                        running_ids.clear();
+                        tracing::error!(%error, "public profile polling task failed");
+                    }
+                    None => {}
+                }
+            }
         }
-        tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
 
