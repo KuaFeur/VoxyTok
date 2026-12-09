@@ -12,7 +12,6 @@ struct DueCreator {
     id: Uuid,
     username: String,
     display_name: Option<String>,
-    last_polled_at: Option<DateTime<Utc>>,
     last_successful_poll_at: Option<DateTime<Utc>>,
     monitoring_started_at: Option<DateTime<Utc>>,
     poll_lease_until: Option<DateTime<Utc>>,
@@ -153,7 +152,7 @@ async fn ingest_profile(db: &PgPool, creator: &DueCreator, profile: PublicProfil
 
 async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], poll_interval: Duration) -> anyhow::Result<()> {
     let Some(creator) = sqlx::query_as::<_, DueCreator>(
-        "UPDATE creators SET poll_lease_until=NOW()+INTERVAL '2 minutes' WHERE id=$1 AND enabled=TRUE AND next_poll_at<=NOW() AND (poll_lease_until IS NULL OR poll_lease_until<NOW()) RETURNING id,username,display_name,last_polled_at,last_successful_poll_at,monitoring_started_at,poll_lease_until,poll_failures"
+        "UPDATE creators SET poll_lease_until=NOW()+INTERVAL '2 minutes' WHERE id=$1 AND enabled=TRUE AND next_poll_at<=NOW() AND (poll_lease_until IS NULL OR poll_lease_until<NOW()) RETURNING id,username,display_name,last_successful_poll_at,monitoring_started_at,poll_lease_until,poll_failures"
     ).bind(creator.id).fetch_optional(db).await? else { return Ok(()); };
     let mut last_error = None;
     let mut empty_feed_candidate: Option<(PublicProfile, String)> = None;
@@ -222,7 +221,7 @@ pub async fn run(db: PgPool, sources: Vec<SourceAdapter>, poll_interval: Duratio
                 }
                 let active_ids = running_ids.iter().copied().collect::<Vec<_>>();
                 let due = sqlx::query_as::<_, DueCreator>(
-                    "SELECT id,username,display_name,last_polled_at,last_successful_poll_at,monitoring_started_at,poll_lease_until,poll_failures FROM creators WHERE enabled=TRUE AND next_poll_at<=NOW() AND (poll_lease_until IS NULL OR poll_lease_until<NOW()) AND NOT (id = ANY($1)) ORDER BY next_poll_at,created_at LIMIT 32"
+                    "SELECT id,username,display_name,last_successful_poll_at,monitoring_started_at,poll_lease_until,poll_failures FROM creators WHERE enabled=TRUE AND next_poll_at<=NOW() AND (poll_lease_until IS NULL OR poll_lease_until<NOW()) AND NOT (id = ANY($1)) ORDER BY next_poll_at,created_at LIMIT 32"
                 ).bind(active_ids).fetch_all(&db).await;
 
                 match due {
@@ -276,6 +275,8 @@ mod tests {
     fn first_sync_and_old_feed_items_never_emit() {
         let now = Utc::now();
         assert!(!should_emit(true, None, Some(&now)));
+        // OAuth activity is not a completed public-profile baseline.
+        assert!(!should_emit(true, Some(&now), Some(&now)));
         assert!(!should_emit(false, Some(&(now - ChronoDuration::minutes(10))), Some(&(now - ChronoDuration::minutes(20)))));
         // A feed item discovered late remains eligible when it was published after monitoring began.
         assert!(should_emit(false, Some(&(now - ChronoDuration::minutes(20))), Some(&(now - ChronoDuration::minutes(18)))));
