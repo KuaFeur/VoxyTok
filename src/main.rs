@@ -165,7 +165,10 @@ async fn create_creator(
          ON CONFLICT (username) DO UPDATE SET
             enabled = TRUE,
             monitoring_started_at = COALESCE(creators.monitoring_started_at,NOW()),
-            next_poll_at = LEAST(COALESCE(creators.next_poll_at,NOW()),NOW())
+            next_poll_at = CASE
+                WHEN creators.enabled = FALSE OR creators.next_poll_at IS NULL THEN NOW()
+                ELSE creators.next_poll_at
+            END
          RETURNING id, username, display_name, enabled, created_at,
                    last_successful_poll_at, next_poll_at, poll_failures, last_error",
     )
@@ -363,8 +366,17 @@ async fn main() -> anyhow::Result<()> {
     if webhook_secret.as_ref().is_some_and(|secret| secret.len() < 32) {
         anyhow::bail!("WEBHOOK_SECRET must contain at least 32 characters");
     }
-    // Do not forward signed event bodies or secrets to a redirect target.
+    // Keep the webhook deadline compatible with RC1. Source lookups use a
+    // separate, shorter client so upstream stalls do not change delivery SLAs.
     let http=Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(20))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("VoxyTok/1.0.0-rc.2 (+https://github.com/KuaFeur/VoxyTok)")
+        .build()?;
+    let source_http=Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(15))
         .pool_idle_timeout(Duration::from_secs(90))
@@ -373,7 +385,7 @@ async fn main() -> anyhow::Result<()> {
         .user_agent("VoxyTok/1.0.0-rc.2 (+https://github.com/KuaFeur/VoxyTok)")
         .build()?;
     let mut public_sources: Vec<sources::SourceAdapter> = Vec::new();
-    public_sources.push(sources::SourceAdapter::TikTokPublicProfile(sources::TikTokPublicProfileSource::new(http.clone())));
+    public_sources.push(sources::SourceAdapter::TikTokPublicProfile(sources::TikTokPublicProfileSource::new(source_http.clone())));
     let rss_bases = env::var("RSSHUB_BASE_URLS")
         .unwrap_or_else(|_| "https://rsshub.app,https://rsshub.rssforever.com,https://rsshub.joshrandall.net".to_owned());
     for raw_base in rss_bases.split(',').map(str::trim).filter(|value| !value.is_empty()) {
@@ -381,7 +393,7 @@ async fn main() -> anyhow::Result<()> {
         if base.scheme() != "https" || base.host_str().is_none() {
             anyhow::bail!("RSSHUB_BASE_URLS entries must be HTTPS URLs");
         }
-        public_sources.push(sources::SourceAdapter::RssHub(sources::RssProfileSource::new(http.clone(), base)));
+        public_sources.push(sources::SourceAdapter::RssHub(sources::RssProfileSource::new(source_http.clone(), base)));
     }
     let poll_interval_seconds = env::var("PUBLIC_POLL_INTERVAL_SECONDS")
         .unwrap_or_else(|_| "300".to_owned()).parse::<u64>()?.clamp(60, 3600);
