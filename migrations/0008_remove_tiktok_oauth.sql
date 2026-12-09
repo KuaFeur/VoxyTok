@@ -4,24 +4,42 @@ ALTER TABLE creators
     ADD COLUMN IF NOT EXISTS last_polled_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS last_error TEXT;
 
--- RC1 OAuth onboarding stored a synthetic username derived from open_id
--- (tt_<open_id without hyphens>), not the creator's public TikTok handle.
--- The OAuth response only stored open_id and display_name, so the real handle
--- cannot be reconstructed safely. Preserve these rows as disabled history and
--- require the operator to add each real public username explicitly.
-UPDATE creators
-SET enabled = FALSE,
-    next_poll_at = NULL,
-    poll_lease_until = NULL,
-    last_error = 'Legacy TikTok OAuth was removed; add the public TikTok username to resume monitoring.'
-WHERE tiktok_open_id IS NOT NULL;
+-- The OAuth columns exist on RC1 databases, but not on fresh RC2 databases.
+-- Use a catalog check so the same migration supports both upgrade paths.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'creators'
+          AND column_name = 'tiktok_open_id'
+    ) THEN
+        -- RC1 stored a synthetic tt_<open_id> username, not the public handle.
+        -- The real handle was never persisted, so retain these rows as disabled
+        -- history and require explicit registration with the actual public name.
+        UPDATE creators
+        SET enabled = FALSE,
+            next_poll_at = NULL,
+            poll_lease_until = NULL,
+            last_error = 'Legacy TikTok OAuth was removed; add the public TikTok username to resume monitoring.'
+        WHERE tiktok_open_id IS NOT NULL;
 
--- Queue enabled public-profile creators that do not yet have a schedule.
-UPDATE creators
-SET next_poll_at = NOW()
-WHERE enabled = TRUE
-  AND next_poll_at IS NULL
-  AND tiktok_open_id IS NULL;
+        -- Queue only rows that were not OAuth-linked.
+        UPDATE creators
+        SET next_poll_at = NOW()
+        WHERE enabled = TRUE
+          AND next_poll_at IS NULL
+          AND tiktok_open_id IS NULL;
+    ELSE
+        -- Fresh RC2 schema: all creators are public-profile registrations.
+        UPDATE creators
+        SET next_poll_at = NOW()
+        WHERE enabled = TRUE
+          AND next_poll_at IS NULL;
+    END IF;
+END
+$$;
+
 DROP TABLE IF EXISTS oauth_states;
 ALTER TABLE creators
     DROP COLUMN IF EXISTS tiktok_open_id,
