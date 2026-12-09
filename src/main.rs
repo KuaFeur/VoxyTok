@@ -463,7 +463,7 @@ mod tests {
         // RC1 OAuth rows use a synthetic tt_<open_id> username; display_name
         // is not a public handle and cannot be used to poll the public profile.
         sqlx::query("INSERT INTO creators (id,username,display_name,tiktok_open_id,enabled,monitoring_started_at,next_poll_at) VALUES ($1,$2,'Alice',$3,TRUE,NOW(),NULL)")
-            .bind(enabled_oauth_id).bind("tt_oauthenabledid").bind("oauth-enabled-id")
+            .bind(enabled_oauth_id).bind(format!("tt_oauthenabled_{}", Uuid::new_v4().simple())).bind(format!("oauth-enabled-{}", Uuid::new_v4().simple()))
             .execute(&db).await.unwrap();
         let disabled_oauth_id = Uuid::new_v4();
         sqlx::query("INSERT INTO creators (id,username,tiktok_open_id,enabled,next_poll_at) VALUES ($1,$2,$3,FALSE,NULL)")
