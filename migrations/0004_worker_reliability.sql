@@ -5,10 +5,8 @@ ALTER TABLE creators
     ADD COLUMN IF NOT EXISTS last_error TEXT;
 ALTER TABLE deliveries
     ADD COLUMN IF NOT EXISTS processing_started_at TIMESTAMPTZ;
-DROP INDEX IF EXISTS creators_due_poll_idx;
-CREATE INDEX creators_due_poll_idx
-    ON creators (next_poll_at, last_polled_at)
-    WHERE enabled = TRUE;
+-- Public polling indexes are created by migration 0006. Avoid dropping and
+-- rebuilding indexes on every application startup.
 CREATE INDEX IF NOT EXISTS deliveries_stale_processing_idx
     ON deliveries (processing_started_at)
     WHERE status = 'processing';
