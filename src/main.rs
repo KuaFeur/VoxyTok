@@ -456,8 +456,10 @@ mod tests {
         // an enabled linked creator with no schedule, a disabled expired
         // creator, and a public creator whose baseline must be preserved.
         let enabled_oauth_id = Uuid::new_v4();
-        sqlx::query("INSERT INTO creators (id,username,tiktok_open_id,enabled,monitoring_started_at,next_poll_at) VALUES ($1,$2,$3,TRUE,NOW(),NULL)")
-            .bind(enabled_oauth_id).bind(format!("oauth_enabled_{}", Uuid::new_v4().simple())).bind("oauth-enabled-id")
+        // RC1 OAuth rows use a synthetic tt_<open_id> username; display_name
+        // is not a public handle and cannot be used to poll the public profile.
+        sqlx::query("INSERT INTO creators (id,username,display_name,tiktok_open_id,enabled,monitoring_started_at,next_poll_at) VALUES ($1,$2,'Alice',$3,TRUE,NOW(),NULL)")
+            .bind(enabled_oauth_id).bind("tt_oauthenabledid").bind("oauth-enabled-id")
             .execute(&db).await.unwrap();
         let disabled_oauth_id = Uuid::new_v4();
         sqlx::query("INSERT INTO creators (id,username,tiktok_open_id,enabled,next_poll_at) VALUES ($1,$2,$3,FALSE,NULL)")
@@ -467,15 +469,22 @@ mod tests {
         sqlx::query("INSERT INTO creators (id,username,monitoring_started_at,last_successful_poll_at,next_poll_at) VALUES ($1,$2,NOW()-INTERVAL '1 hour',NOW()-INTERVAL '5 minutes',NOW()+INTERVAL '5 minutes')")
             .bind(public_creator_id).bind(format!("public_{}", Uuid::new_v4().simple()))
             .execute(&db).await.unwrap();
+        let unscheduled_public_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO creators (id,username,monitoring_started_at,next_poll_at) VALUES ($1,$2,NOW(),NULL)")
+            .bind(unscheduled_public_id).bind(format!("public_new_{}", Uuid::new_v4().simple()))
+            .execute(&db).await.unwrap();
 
         // Re-running the worker migration must not rebuild the due index.
         sqlx::raw_sql(include_str!("../migrations/0004_worker_reliability.sql")).execute(&db).await.unwrap();
         sqlx::raw_sql(include_str!("../migrations/0008_remove_tiktok_oauth.sql")).execute(&db).await.unwrap();
 
-        let enabled_schedule: Option<DateTime<Utc>> = sqlx::query_scalar(
-            "SELECT next_poll_at FROM creators WHERE id=$1",
+        let (legacy_enabled, legacy_schedule, legacy_error):(bool,Option<DateTime<Utc>>,Option<String>) = sqlx::query_as(
+            "SELECT enabled,next_poll_at,last_error FROM creators WHERE id=$1",
         ).bind(enabled_oauth_id).fetch_one(&db).await.unwrap();
-        assert!(enabled_schedule.is_some(), "enabled RC1 OAuth creator must be queued for public discovery");
+        assert!(!legacy_enabled, "legacy OAuth creator with a synthetic username must not be polled");
+        assert!(legacy_schedule.is_none(), "legacy OAuth creator must not receive a public polling schedule");
+        assert!(legacy_error.as_deref().is_some_and(|error| error.contains("public TikTok username")),
+            "legacy OAuth creator must explain how to resume monitoring");
 
         let (disabled_enabled, disabled_schedule):(bool,Option<DateTime<Utc>>) = sqlx::query_as(
             "SELECT enabled,next_poll_at FROM creators WHERE id=$1",
@@ -488,6 +497,10 @@ mod tests {
         ).bind(public_creator_id).fetch_one(&db).await.unwrap();
         assert!(public_baseline.is_some(), "existing public baseline must be preserved");
         assert!(public_schedule.is_some(), "existing public schedule must be preserved");
+        let unscheduled_public_schedule: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM creators WHERE id=$1",
+        ).bind(unscheduled_public_id).fetch_one(&db).await.unwrap();
+        assert!(unscheduled_public_schedule.is_some(), "enabled public creator without a schedule must be queued");
 
         let public_index_exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND indexname='creators_public_monitoring_due_idx')",
