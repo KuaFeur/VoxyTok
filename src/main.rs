@@ -351,7 +351,9 @@ async fn main() -> anyhow::Result<()> {
     let migration_result: anyhow::Result<()> = async {
         sqlx::raw_sql(include_str!("../migrations/0001_initial.sql")).execute(&mut *migration_connection).await?;
         sqlx::raw_sql(include_str!("../migrations/0002_single_instance_outbox.sql")).execute(&mut *migration_connection).await?;
+        sqlx::raw_sql(include_str!("../migrations/0003_tiktok_oauth.sql")).execute(&mut *migration_connection).await?;
         sqlx::raw_sql(include_str!("../migrations/0004_worker_reliability.sql")).execute(&mut *migration_connection).await?;
+        sqlx::raw_sql(include_str!("../migrations/0005_oauth_connection_tracking.sql")).execute(&mut *migration_connection).await?;
         sqlx::raw_sql(include_str!("../migrations/0006_public_profile_sources.sql")).execute(&mut *migration_connection).await?;
         sqlx::raw_sql(include_str!("../migrations/0007_shared_source_cooldowns.sql")).execute(&mut *migration_connection).await?;
         sqlx::raw_sql(include_str!("../migrations/0008_remove_tiktok_oauth.sql")).execute(&mut *migration_connection).await?;
@@ -447,6 +449,7 @@ mod tests {
         sqlx::raw_sql(include_str!("../migrations/0002_single_instance_outbox.sql")).execute(&db).await.unwrap();
         sqlx::raw_sql(include_str!("../migrations/0003_tiktok_oauth.sql")).execute(&db).await.unwrap();
         sqlx::raw_sql(include_str!("../migrations/0004_worker_reliability.sql")).execute(&db).await.unwrap();
+        sqlx::raw_sql(include_str!("../migrations/0005_oauth_connection_tracking.sql")).execute(&db).await.unwrap();
         sqlx::raw_sql(include_str!("../migrations/0006_public_profile_sources.sql")).execute(&db).await.unwrap();
         sqlx::raw_sql(include_str!("../migrations/0007_shared_source_cooldowns.sql")).execute(&db).await.unwrap();
         // Simulate an RC1 database before applying the RC2 cleanup migration.
