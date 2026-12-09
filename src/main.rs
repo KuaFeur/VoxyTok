@@ -448,10 +448,52 @@ mod tests {
         // Simulate an RC1 database before applying the RC2 cleanup migration.
         sqlx::raw_sql("ALTER TABLE creators ADD COLUMN IF NOT EXISTS tiktok_open_id TEXT UNIQUE, ADD COLUMN IF NOT EXISTS access_token_enc TEXT, ADD COLUMN IF NOT EXISTS refresh_token_enc TEXT, ADD COLUMN IF NOT EXISTS access_expires_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS refresh_expires_at TIMESTAMPTZ; CREATE TABLE IF NOT EXISTS oauth_states (state_hash TEXT PRIMARY KEY, expires_at TIMESTAMPTZ NOT NULL); DROP INDEX IF EXISTS creators_due_poll_idx; CREATE INDEX creators_due_poll_idx ON creators (next_poll_at,last_polled_at) WHERE enabled=TRUE AND tiktok_open_id IS NOT NULL;")
             .execute(&db).await.unwrap();
-        // Re-run the updated worker migration as an RC1 upgrade would: it must
-        // replace the old partial index before the OAuth identity column drops.
+
+        // Seed representative RC1 states before removing OAuth columns:
+        // an enabled linked creator with no schedule, a disabled expired
+        // creator, and a public creator whose baseline must be preserved.
+        let enabled_oauth_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO creators (id,username,tiktok_open_id,enabled,monitoring_started_at,next_poll_at) VALUES ($1,$2,$3,TRUE,NOW(),NULL)")
+            .bind(enabled_oauth_id).bind(format!("oauth_enabled_{}", Uuid::new_v4().simple())).bind("oauth-enabled-id")
+            .execute(&db).await.unwrap();
+        let disabled_oauth_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO creators (id,username,tiktok_open_id,enabled,next_poll_at) VALUES ($1,$2,$3,FALSE,NULL)")
+            .bind(disabled_oauth_id).bind(format!("oauth_disabled_{}", Uuid::new_v4().simple())).bind("oauth-disabled-id")
+            .execute(&db).await.unwrap();
+        let public_creator_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO creators (id,username,monitoring_started_at,last_successful_poll_at,next_poll_at) VALUES ($1,$2,NOW()-INTERVAL '1 hour',NOW()-INTERVAL '5 minutes',NOW()+INTERVAL '5 minutes')")
+            .bind(public_creator_id).bind(format!("public_{}", Uuid::new_v4().simple()))
+            .execute(&db).await.unwrap();
+
+        // Re-running the worker migration must not rebuild the due index.
         sqlx::raw_sql(include_str!("../migrations/0004_worker_reliability.sql")).execute(&db).await.unwrap();
         sqlx::raw_sql(include_str!("../migrations/0008_remove_tiktok_oauth.sql")).execute(&db).await.unwrap();
+
+        let enabled_schedule: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM creators WHERE id=$1",
+        ).bind(enabled_oauth_id).fetch_one(&db).await.unwrap();
+        assert!(enabled_schedule.is_some(), "enabled RC1 OAuth creator must be queued for public discovery");
+
+        let (disabled_enabled, disabled_schedule):(bool,Option<DateTime<Utc>>) = sqlx::query_as(
+            "SELECT enabled,next_poll_at FROM creators WHERE id=$1",
+        ).bind(disabled_oauth_id).fetch_one(&db).await.unwrap();
+        assert!(!disabled_enabled, "OAuth-expired creator must remain disabled");
+        assert!(disabled_schedule.is_none(), "disabled creator must not be queued implicitly");
+
+        let (public_baseline, public_schedule):(Option<DateTime<Utc>>,Option<DateTime<Utc>>) = sqlx::query_as(
+            "SELECT last_successful_poll_at,next_poll_at FROM creators WHERE id=$1",
+        ).bind(public_creator_id).fetch_one(&db).await.unwrap();
+        assert!(public_baseline.is_some(), "existing public baseline must be preserved");
+        assert!(public_schedule.is_some(), "existing public schedule must be preserved");
+
+        let public_index_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND indexname='creators_public_monitoring_due_idx')",
+        ).fetch_one(&db).await.unwrap();
+        assert!(public_index_exists, "public polling index must remain available");
+        let legacy_index_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname=current_schema() AND indexname='creators_due_poll_idx')",
+        ).fetch_one(&db).await.unwrap();
+        assert!(!legacy_index_exists, "dropping the OAuth identity must remove the dependent legacy index");
         let oauth_table_exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='oauth_states')"
         ).fetch_one(&db).await.unwrap();
