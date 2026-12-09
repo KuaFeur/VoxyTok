@@ -139,7 +139,7 @@ async fn ingest_profile(db: &PgPool, creator: &DueCreator, profile: PublicProfil
     let mut rng = OsRng;
     let jitter_seconds = (rng.next_u32() % 61) as i64;
     let next_poll_seconds = poll_interval.as_secs().max(60) as i64 + jitter_seconds;
-    let Some(lease_until) = creator.poll_lease_until.clone() else {
+    let Some(lease_until) = creator.poll_lease_until else {
         anyhow::bail!("claimed creator poll has no lease deadline");
     };
     let completed = sqlx::query("UPDATE creators SET display_name=COALESCE($2,display_name),last_polled_at=NOW(),last_successful_poll_at=NOW(),next_poll_at=NOW()+($3*INTERVAL '1 second'),poll_lease_until=NULL,poll_failures=0,last_error=NULL WHERE id=$1 AND poll_lease_until=$4")
@@ -191,7 +191,7 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
         return Ok(());
     }
     let message = last_error.unwrap_or_else(|| "all configured sources are in cooldown".to_owned());
-    let Some(lease_until) = creator.poll_lease_until.clone() else {
+    let Some(lease_until) = creator.poll_lease_until else {
         tracing::warn!(creator=%creator.username, "cannot record poll failure because the claimed lease is missing");
         return Ok(());
     };
