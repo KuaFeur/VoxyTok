@@ -164,7 +164,10 @@ async fn create_creator(
         "INSERT INTO creators (id, username, monitoring_started_at, next_poll_at) VALUES ($1, $2, NOW(), NOW())
          ON CONFLICT (username) DO UPDATE SET
             enabled = TRUE,
-            monitoring_started_at = COALESCE(creators.monitoring_started_at,NOW()),
+            monitoring_started_at = CASE
+                WHEN creators.enabled = FALSE THEN NOW()
+                ELSE COALESCE(creators.monitoring_started_at,NOW())
+            END,
             next_poll_at = CASE
                 WHEN creators.enabled = FALSE OR creators.next_poll_at IS NULL THEN NOW()
                 ELSE creators.next_poll_at
@@ -502,6 +505,41 @@ mod tests {
             "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='creators' AND column_name IN ('tiktok_open_id','access_token_enc','refresh_token_enc','access_expires_at','refresh_expires_at')"
         ).fetch_one(&db).await.unwrap();
         assert_eq!(oauth_column_count, 0);
+
+        // Re-registering an enabled creator must preserve its existing schedule,
+        // while re-registering a disabled creator must re-enable it immediately.
+        let public_username: String = sqlx::query_scalar(
+            "SELECT username FROM creators WHERE id=$1",
+        ).bind(public_creator_id).fetch_one(&db).await.unwrap();
+        let preserved_schedule: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM creators WHERE id=$1",
+        ).bind(public_creator_id).fetch_one(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO creators (id,username,monitoring_started_at,next_poll_at) VALUES ($1,$2,NOW(),NOW())
+             ON CONFLICT (username) DO UPDATE SET enabled=TRUE,
+             monitoring_started_at=CASE WHEN creators.enabled=FALSE THEN NOW() ELSE COALESCE(creators.monitoring_started_at,NOW()) END,
+             next_poll_at=CASE WHEN creators.enabled=FALSE OR creators.next_poll_at IS NULL THEN NOW() ELSE creators.next_poll_at END",
+        ).bind(Uuid::new_v4()).bind(&public_username).execute(&db).await.unwrap();
+        let schedule_after_reregistration: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT next_poll_at FROM creators WHERE id=$1",
+        ).bind(public_creator_id).fetch_one(&db).await.unwrap();
+        assert_eq!(schedule_after_reregistration, preserved_schedule, "enabled creator re-registration must not force an early poll");
+
+        let disabled_username: String = sqlx::query_scalar(
+            "SELECT username FROM creators WHERE id=$1",
+        ).bind(disabled_oauth_id).fetch_one(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO creators (id,username,monitoring_started_at,next_poll_at) VALUES ($1,$2,NOW(),NOW())
+             ON CONFLICT (username) DO UPDATE SET enabled=TRUE,
+             monitoring_started_at=CASE WHEN creators.enabled=FALSE THEN NOW() ELSE COALESCE(creators.monitoring_started_at,NOW()) END,
+             next_poll_at=CASE WHEN creators.enabled=FALSE OR creators.next_poll_at IS NULL THEN NOW() ELSE creators.next_poll_at END",
+        ).bind(Uuid::new_v4()).bind(&disabled_username).execute(&db).await.unwrap();
+        let (reenabled,next_schedule):(bool,Option<DateTime<Utc>>) = sqlx::query_as(
+            "SELECT enabled,next_poll_at FROM creators WHERE id=$1",
+        ).bind(disabled_oauth_id).fetch_one(&db).await.unwrap();
+        assert!(reenabled, "re-registering a disabled creator must re-enable monitoring");
+        assert!(next_schedule.is_some_and(|schedule| schedule <= Utc::now() + chrono::Duration::seconds(5)),
+            "re-enabled creator must be scheduled immediately");
 
         let creator_id = Uuid::new_v4();
         let username = format!("ci_{}", Uuid::new_v4().simple());
