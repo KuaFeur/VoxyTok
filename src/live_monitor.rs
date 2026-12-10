@@ -54,7 +54,13 @@ fn find_live_room(value: &Value) -> Option<&Value> {
 
 fn is_new_live_session(previous_is_live: Option<bool>, previous_room_id: Option<&str>, status: &LiveStatus) -> bool {
     status.is_live
-        && (previous_is_live != Some(true) || previous_room_id != status.room_id.as_deref())
+        && match previous_is_live {
+            // The first successful observation is a baseline: registering a
+            // creator while already live must not fabricate a start event.
+            None => false,
+            Some(false) => true,
+            Some(true) => previous_room_id != status.room_id.as_deref(),
+        }
 }
 
 fn parse_status_and_room(value: &Value) -> anyhow::Result<LiveStatus> {
@@ -375,7 +381,7 @@ mod tests {
         let next = LiveStatus { is_live: true, room_id: Some("room-b".to_owned()), started_at: None };
         let offline = LiveStatus { is_live: false, room_id: None, started_at: None };
 
-        assert!(is_new_live_session(None, None, &first));
+        assert!(!is_new_live_session(None, None, &first), "first observation must establish a baseline");
         assert!(is_new_live_session(Some(false), None, &first));
         assert!(!is_new_live_session(Some(true), Some("room-a"), &same));
         assert!(is_new_live_session(Some(true), Some("room-a"), &next));
