@@ -47,7 +47,7 @@ jobs:
       - name: Validate Pelican egg JSON
         run: python -m json.tool deploy/pelican/egg-voxytok.json >/dev/null
       - name: Validate shell entrypoint syntax
-        run: bash -n docker/entrypoint.sh docker/upgrade-postgres-15-to-19.sh
+        run: bash -n docker/entrypoint.sh && bash -n docker/upgrade-postgres-15-to-19.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
