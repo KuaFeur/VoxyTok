@@ -126,6 +126,30 @@ For a new publication, VoxyTok sends:
 }
 ```
 
+### LIVE start notification
+
+When the public LIVE status monitor detects a transition to a new live room, VoxyTok sends one separate event:
+
+```json
+{
+  "event": "tiktok.live.started",
+  "provider": "tiktok_live_public_status",
+  "creator": {
+    "id": "CREATOR_UUID",
+    "username": "creator"
+  },
+  "live": {
+    "id": "LIVE_ROOM_ID",
+    "url": "https://www.tiktok.com/@creator/live",
+    "started_at": "2026-12-11T14:30:00Z"
+  }
+}
+```
+
+Only the start of a LIVE is emitted. VoxyTok does not send LIVE-ended notifications, chat messages, gifts or viewer-count events. The LIVE event uses the same webhook URL, HMAC signature, retry policy and idempotency header as video events. Its `Idempotency-Key` is stable for that LIVE room.
+
+Existing `tiktok.video.published` payloads are unchanged. A consumer that does not handle `tiktok.live.started` can ignore that event and continue processing video notifications.
+
 Headers:
 - `Idempotency-Key`: stable delivery UUID.
 - `X-VoxyTok-Signature`: `sha256=<hex>` when `WEBHOOK_SECRET` is configured.
