@@ -227,6 +227,8 @@ fn shared_cooldown_seconds(message: &str) -> Option<i64> {
         return Some(retry_after.unwrap_or(900).clamp(60, 86_400));
     }
     if normalized.contains("access-restricted")
+        || normalized.contains("denied access")
+        || normalized.contains("http 403")
         || normalized.contains("access challenge")
         || normalized.contains("captcha")
         || normalized.contains("_wafchallengeid")
@@ -489,6 +491,7 @@ mod tests {
         assert_eq!(shared_cooldown_seconds("TikTok returned rate-limited (Retry-After: 240)"), Some(240));
         assert_eq!(shared_cooldown_seconds("TikTok returned rate-limited (Retry-After: unknown)"), Some(900));
         assert_eq!(shared_cooldown_seconds("TikTok LIVE page returned an access challenge"), Some(1800));
+        assert_eq!(shared_cooldown_seconds("TikTok LIVE status endpoint denied access (HTTP 403)"), Some(1800));
         assert_eq!(shared_cooldown_seconds("TikTok returned TOO MANY REQUESTS"), Some(900));
         assert_eq!(shared_cooldown_seconds("TikTok returned statusCode -1: rate limit exceeded"), Some(900));
         assert_eq!(shared_cooldown_seconds("temporary network timeout"), None);
