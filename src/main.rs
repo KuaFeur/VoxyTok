@@ -284,12 +284,16 @@ async fn retry_delivery(State(state): State<AppState>, Path(id): Path<Uuid>) -> 
 async fn claim_delivery(db: &PgPool) -> anyhow::Result<Option<ClaimedDelivery>> {
     sqlx::query("UPDATE deliveries SET status='retry',next_attempt_at=NOW(),processing_started_at=NULL,last_error=COALESCE(last_error,'Recovered stale processing delivery') WHERE status='processing' AND processing_started_at < NOW()-INTERVAL '5 minutes'").execute(db).await?;
     Ok(sqlx::query_as::<_, ClaimedDelivery>(
-        "WITH candidate AS (SELECT id FROM deliveries WHERE status IN ('pending','retry')
-         AND next_attempt_at<=NOW() ORDER BY next_attempt_at,created_at
-         FOR UPDATE SKIP LOCKED LIMIT 1)
+        "WITH candidate AS (
+            SELECT d.id, COALESCE(d.event_payload, v.payload) AS payload
+            FROM deliveries d LEFT JOIN videos v ON v.id = d.video_id
+            WHERE d.status IN ('pending','retry') AND d.next_attempt_at <= NOW()
+            ORDER BY d.next_attempt_at, d.created_at
+            FOR UPDATE OF d SKIP LOCKED LIMIT 1
+         )
          UPDATE deliveries d SET status='processing',attempts=d.attempts+1,processing_started_at=NOW()
-         FROM candidate c LEFT JOIN videos v ON v.id=d.video_id WHERE d.id=c.id
-         RETURNING d.id,d.attempts,COALESCE(d.event_payload,v.payload) AS payload",
+         FROM candidate c WHERE d.id=c.id
+         RETURNING d.id,d.attempts,c.payload",
     ).fetch_optional(db).await?)
 }
 
@@ -497,6 +501,7 @@ mod tests {
         // Re-running the worker migration must not rebuild the due index.
         sqlx::raw_sql(include_str!("../migrations/0004_worker_reliability.sql")).execute(&db).await.unwrap();
         sqlx::raw_sql(include_str!("../migrations/0008_remove_tiktok_oauth.sql")).execute(&db).await.unwrap();
+        sqlx::raw_sql(include_str!("../migrations/0009_live_events.sql")).execute(&db).await.unwrap();
 
         let (legacy_enabled, legacy_schedule, legacy_error):(bool,Option<DateTime<Utc>>,Option<String>) = sqlx::query_as(
             "SELECT enabled,next_poll_at,last_error FROM creators WHERE id=$1",
