@@ -2,7 +2,7 @@
 
 **TikTok public profile monitoring for bots and applications.**
 
-VoxyTok is a self-hosted Rust service that monitors public TikTok profiles and forwards newly detected videos to one configured webhook. A creator is added by username only: no TikTok OAuth, account linking, cookie, manual video submission or user-side source setup.
+VoxyTok is a self-hosted Rust service that monitors public TikTok profiles and forwards newly detected videos and LIVE-start events to one configured webhook. A creator is added by username only: no TikTok OAuth, account linking, cookie, manual video submission or user-side source setup.
 
 ## Design
 
@@ -12,19 +12,19 @@ VoxyTok is a self-hosted Rust service that monitors public TikTok profiles and f
 - PostgreSQL is the durable source of truth; Redis is not required.
 - One configured webhook destination per instance.
 - RSS/Atom is an internal acquisition mechanism only; consuming bots never need to read RSS.
-- Multiple retrieval paths normalize into one event pipeline.
-- PostgreSQL deduplication prevents duplicate notifications when adapters find the same video.
+- Video and LIVE monitoring run independently and share the durable webhook outbox.
+- PostgreSQL deduplication prevents duplicate video and LIVE-room notifications.
 
 ## How it works
 
 ```mermaid
 flowchart TD
-    A[Public TikTok username] --> B[Public profile adapter]
-    A --> C[RSSHub-compatible fallback]
-    B --> D[Normalized video records]
-    C --> D
-    D --> E[PostgreSQL deduplication]
-    E --> F[Durable event outbox]
+    A[Public TikTok username] --> B[Video monitor]
+    A --> C[LIVE status monitor]
+    B --> D[Video event]
+    C --> E[LIVE start event]
+    D --> F[PostgreSQL deduplication and outbox]
+    E --> F
     F --> G[Signed webhook]
     G --> H[One attached bot or application]
 ```
@@ -33,7 +33,7 @@ flowchart TD
 2. VoxyTok schedules a first public-profile lookup.
 3. The first successful lookup establishes a baseline; historical videos are not replayed.
 4. Later discoveries are normalized, deduplicated and queued.
-5. VoxyTok sends signed webhook events to the one destination configured for this instance.
+5. VoxyTok sends signed webhook events to the one destination configured for this instance. Video and LIVE-start events have separate monitors and event types.
 
 ## Acquisition and rate limits
 
@@ -41,7 +41,7 @@ The initial retrieval paths are a direct TikTok embed parser and several RSSHub-
 
 No public TikTok source is unlimited or guaranteed. TikTok can change page structures, rate-limit automated requests, challenge traffic or make a profile unavailable. VoxyTok reports degraded acquisition and retries later; it does not rotate identities, evade CAPTCHAs or bypass access controls.
 
-Default polling interval is five minutes. The operator can set `PUBLIC_POLL_INTERVAL_SECONDS` (60-3600). This is best-effort polling, not an official real-time push subscription.
+Video polling defaults to five minutes (`PUBLIC_POLL_INTERVAL_SECONDS`, 60-3600 seconds). LIVE status polling is independent and defaults to 30 seconds (`LIVE_POLL_INTERVAL_SECONDS`, 10-300 seconds). VoxyTok emits only `tiktok.live.started` for LIVE activity; it does not emit LIVE-ended, chat, gift, like or viewer-count events. These are best-effort public web checks, not an official real-time push subscription or latency guarantee.
 
 ## Features
 
@@ -50,7 +50,9 @@ Default polling interval is five minutes. The operator can set `PUBLIC_POLL_INTE
 - Direct TikTok embed parser and several RSSHub-compatible RSS/Atom fallback instances.
 - Per-source health counters, latency, cooldown and failure backoff.
 - Initial synchronization baseline with no historical replay.
-- PostgreSQL video deduplication and durable webhook outbox.
+- PostgreSQL video and LIVE-room deduplication with a shared durable webhook outbox.
+- Separate LIVE-start monitor with shared TikTok-host cooldowns and per-creator retry backoff.
+- `tiktok.live.started` webhook; no LIVE-ended or chat activity events.
 - HMAC-SHA256 webhook signatures, stable idempotency keys and retry recovery.
 - Rust API, Docker image and Pelican/Pterodactyl Egg with embedded PostgreSQL.
 
@@ -67,7 +69,7 @@ The main-branch workflow publishes `:latest` only after Rust checks, the contain
 1. Deploy the container and persist `VOXYTOK_DATA_DIR` and the actual PostgreSQL data directory if `POSTGRES_DATA_DIR` is configured.
 2. Configure `API_TOKEN`, `POSTGRES_PASSWORD`, `WEBHOOK_URL` and `WEBHOOK_SECRET`.
 3. Start adding creators with `POST /api/v1/creators` and a username.
-4. Receive `tiktok.video.published` events at the configured webhook.
+4. Receive `tiktok.video.published` and `tiktok.live.started` events at the configured webhook.
 
 TikTok OAuth has been removed completely: no developer credentials, account linking, callback routes or stored OAuth tokens. Monitoring uses public-profile acquisition only.
 
@@ -91,7 +93,7 @@ See [API reference](docs/API.md), [OpenAPI specification](docs/openapi.yaml), [i
 
 ## Development status
 
-The VoxyTok RC2 is `1.0.0-rc.2`. The main-branch CI validates Rust formatting, compilation, unit tests and Clippy, builds the container, smoke-tests embedded PostgreSQL and the HTTP API, then publishes `ghcr.io/kuafeur/voxytok:latest` to GHCR. A version tag is published only when that exact commit already has a successful main-branch CI run. Prerelease tags such as `v1.0.0-rc.1` do not replace stable `:latest`.
+The VoxyTok `V1.0.0` branch is under development; `main` remains the RC2 release line. The main-branch CI validates Rust formatting, compilation, unit tests and Clippy, builds the container, smoke-tests embedded PostgreSQL and the HTTP API, then publishes `ghcr.io/kuafeur/voxytok:latest` to GHCR. A version tag is published only when that exact commit already has a successful main-branch CI run. Prerelease tags such as `v1.0.0-rc.1` do not replace stable `:latest`.
 
 ## License
 
