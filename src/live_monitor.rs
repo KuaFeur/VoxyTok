@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use reqwest::{header, Client, StatusCode};
 use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,6 +274,8 @@ async fn record_success(
     ).bind(creator.id).fetch_one(&mut *tx).await?;
 
     let new_session = is_new_live_session(previous.0, previous.1.as_deref(), &status);
+    let detected_room_id = status.room_id.clone();
+    let live_started_at = status.started_at;
 
     if new_session {
         let room_id = status.room_id.as_deref()
@@ -323,6 +325,16 @@ async fn record_success(
     .bind(jitter_seconds)
     .execute(&mut *tx).await?;
     tx.commit().await?;
+    if new_session {
+        let detection_latency_ms = live_started_at
+            .map(|started_at| (Utc::now() - started_at).num_milliseconds().max(0));
+        tracing::info!(
+            creator = %creator.username,
+            room_id = detected_room_id.as_deref().unwrap_or("unknown"),
+            detection_latency_ms = ?detection_latency_ms,
+            "TikTok LIVE start detected and queued"
+        );
+    }
     Ok(())
 }
 
@@ -332,15 +344,29 @@ async fn poll_one(
     creator: DueCreator,
     poll_interval: Duration,
 ) {
+    let check_started = Instant::now();
     match fetch_live_status(&client, &creator.username).await {
         Ok(status) => {
+            let lookup_latency_ms = check_started.elapsed().as_millis() as u64;
+            tracing::debug!(
+                creator = %creator.username,
+                is_live = status.is_live,
+                lookup_latency_ms,
+                "TikTok LIVE status check completed"
+            );
             if let Err(error) = record_success(&db, &creator, status, poll_interval).await {
                 tracing::error!(creator = %creator.username, %error, "could not persist TikTok LIVE status");
                 let _ = record_failure(&db, creator.id, &error.to_string()).await;
             }
         }
         Err(error) => {
-            tracing::warn!(creator = %creator.username, %error, "TikTok LIVE status lookup failed");
+            let lookup_latency_ms = check_started.elapsed().as_millis() as u64;
+            tracing::warn!(
+                creator = %creator.username,
+                lookup_latency_ms,
+                %error,
+                "TikTok LIVE status lookup failed"
+            );
             if let Err(db_error) = record_failure(&db, creator.id, &error.to_string()).await {
                 tracing::error!(creator = %creator.username, %db_error, "could not persist TikTok LIVE lookup failure");
             }
