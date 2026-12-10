@@ -32,7 +32,8 @@ RUN apt-get update \
 
 COPY --from=builder /build/target/release/voxytok /usr/local/bin/voxytok
 COPY docker/entrypoint.sh /usr/local/bin/voxytok-entrypoint
-RUN chmod 0755 /usr/local/bin/voxytok /usr/local/bin/voxytok-entrypoint
+COPY docker/upgrade-postgres-15-to-19.sh /usr/local/bin/voxytok-upgrade-postgres-15-to-19
+RUN chmod 0755 /usr/local/bin/voxytok /usr/local/bin/voxytok-entrypoint /usr/local/bin/voxytok-upgrade-postgres-15-to-19
 
 WORKDIR /home/container
 EXPOSE 8080
