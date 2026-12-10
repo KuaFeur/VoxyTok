@@ -14,6 +14,10 @@ This checklist is intended for the first real-world validation of a fresh, non-p
 - Persist `/home/container/data`. If `POSTGRES_DATA_DIR` is set, persist that actual database directory as well.
 - Do not allocate or expose PostgreSQL port 5432.
 
+For a fresh deployment, confirm the startup log reports `Using embedded PostgreSQL 19`. The first run must initialize a new PostgreSQL 19 cluster.
+
+For an existing PostgreSQL 15 deployment, do not switch versions without a complete, stopped-cluster backup. Set `POSTGRES_UPGRADE_TO=19` for one startup; verify the logs show a successful `pg_upgrade` check and copy-mode migration, and that the original cluster is retained as `postgres.pg15-backup` (or the matching sibling path when `POSTGRES_DATA_DIR` is customized). Clear the setting after the service is healthy. The migration needs free disk space for a second copy and is currently supported only from PostgreSQL 15.
+
 Start the server and wait for readiness:
 
 ```bash
@@ -34,7 +38,8 @@ read -rsp 'VoxyTok API token: ' VOXYTOK_API_TOKEN; echo
 Unauthenticated access must fail:
 
 ```bash
-curl -sS -o /dev/null -w '%{http_code}\n' "$VOXYTOK_URL/api/v1/creators"
+curl -sS -o /dev/null -w '%{http_code}
+' "$VOXYTOK_URL/api/v1/creators"
 ```
 
 Expected: `401`.
@@ -156,6 +161,8 @@ Never test restore by overwriting the production data directory.
 ## 7. Acceptance record
 
 - [ ] Fresh Pelican Egg import succeeds.
+- [ ] Fresh runtime reports PostgreSQL 19.
+- [ ] PostgreSQL 15 to 19 copy-mode upgrade passes on a disposable cluster, retains the original cluster and preserves application data.
 - [ ] Container starts and `/readyz` returns HTTP 200.
 - [ ] Unauthenticated API returns 401.
 - [ ] Creator add is idempotent.
