@@ -192,7 +192,10 @@ fn shared_cooldown_seconds(message: &str) -> Option<i64> {
     if message.contains("rate-limited") {
         let retry_after = message.split("Retry-After: ").nth(1)
             .and_then(|value| value.split(')').next())
-            .and_then(|value| value.parse::<i64>().ok());
+            .and_then(|value| value.parse::<i64>().ok().or_else(|| {
+                DateTime::parse_from_rfc2822(value).ok()
+                    .map(|date| (date.with_timezone(&Utc) - Utc::now()).num_seconds())
+            }));
         return Some(retry_after.unwrap_or(900).clamp(60, 86_400));
     }
     if message.contains("access-restricted") || message.contains("access challenge") || message.contains("denied access") {
