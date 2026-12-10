@@ -52,6 +52,11 @@ fn find_live_room(value: &Value) -> Option<&Value> {
     None
 }
 
+fn is_new_live_session(previous_is_live: Option<bool>, previous_room_id: Option<&str>, status: &LiveStatus) -> bool {
+    status.is_live
+        && (previous_is_live != Some(true) || previous_room_id != status.room_id.as_deref())
+}
+
 fn parse_status_and_room(value: &Value) -> anyhow::Result<LiveStatus> {
     let room = find_live_room(value)
         .ok_or_else(|| anyhow::anyhow!("TikTok response does not contain a liveRoom status"))?;
@@ -253,8 +258,7 @@ async fn record_success(
         "SELECT is_live, room_id FROM creator_live_states WHERE creator_id = $1 FOR UPDATE"
     ).bind(creator.id).fetch_one(&mut *tx).await?;
 
-    let new_session = status.is_live
-        && (previous.0 != Some(true) || previous.1 != status.room_id);
+    let new_session = is_new_live_session(previous.0, previous.1.as_deref(), &status);
 
     if new_session {
         let room_id = status.room_id.as_deref()
@@ -363,6 +367,20 @@ pub async fn run(db: PgPool, client: Client, poll_interval: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_new_live_sessions_emit_a_start() {
+        let first = LiveStatus { is_live: true, room_id: Some("room-a".to_owned()), started_at: None };
+        let same = LiveStatus { is_live: true, room_id: Some("room-a".to_owned()), started_at: None };
+        let next = LiveStatus { is_live: true, room_id: Some("room-b".to_owned()), started_at: None };
+        let offline = LiveStatus { is_live: false, room_id: None, started_at: None };
+
+        assert!(is_new_live_session(None, None, &first));
+        assert!(is_new_live_session(Some(false), None, &first));
+        assert!(!is_new_live_session(Some(true), Some("room-a"), &same));
+        assert!(is_new_live_session(Some(true), Some("room-a"), &next));
+        assert!(!is_new_live_session(Some(true), Some("room-a"), &offline));
+    }
 
     #[test]
     fn only_status_two_is_live_and_four_is_offline() {
