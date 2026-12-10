@@ -126,8 +126,13 @@ async fn fetch_page_status(client: &Client, username: &str) -> anyhow::Result<Li
         .header(header::ACCEPT, "text/html,application/xhtml+xml")
         .send().await?;
     let status = response.status();
-    if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::FORBIDDEN {
-        anyhow::bail!("TikTok LIVE page is rate-limited or access-restricted (HTTP {status})");
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response.headers().get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()).unwrap_or("unknown");
+        anyhow::bail!("TikTok LIVE page is rate-limited (Retry-After: {retry_after})");
+    }
+    if status == StatusCode::FORBIDDEN {
+        anyhow::bail!("TikTok LIVE page is access-restricted (HTTP 403)");
     }
     if !status.is_success() {
         anyhow::bail!("TikTok LIVE page returned HTTP {status}");
