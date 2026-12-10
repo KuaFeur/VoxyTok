@@ -31,13 +31,16 @@ Import [the VoxyTok Egg](../deploy/pelican/egg-voxytok.json) or update the exist
 | `WEBHOOK_SECRET` | Recommended; at least 32 characters. Configure the same secret in the receiving bot to verify HMAC-SHA256 signatures. |
 | `POSTGRES_DB` | Keep the default `voxytok`. |
 | `POSTGRES_USER` | Keep the default `voxytok`. |
-| `POSTGRES_PORT` | Keep `5432`; it is internal only and must not be publicly allocated. |\n| `POSTGRES_UPGRADE_TO` | Leave empty normally. Set to `19` for one startup only to migrate an existing PostgreSQL 15 cluster; take a full backup first, then clear the setting after success. |
+| `POSTGRES_PORT` | Keep `5432`; it is internal only and must not be publicly allocated. |
+| `POSTGRES_UPGRADE_TO` | Leave empty normally. Set to `19` for one startup only to migrate an existing PostgreSQL 15 cluster; take a full backup first, then clear the setting after success. |
 | `PUBLIC_POLL_INTERVAL_SECONDS` | Default `300` (5 minutes); effective range 60–3600 seconds. |
 | `LIVE_POLL_INTERVAL_SECONDS` | Default `30` seconds; effective range 10–300 seconds. Independent from video polling. |
 | `LIVE_MAX_CONCURRENT_CHECKS` | Default `32`; effective range 1–128 simultaneous checks. Higher values can increase TikTok rate-limit risk. |
 | `RSSHUB_BASE_URLS` | Keep the default HTTPS fallback list unless there is a tested reason to change it. |
 
-The runtime installs PostgreSQL 19 as its default server, plus PostgreSQL 15 binaries solely to support the opt-in 15→19 migration. Fresh clusters are initialized directly on PostgreSQL 19. Existing PostgreSQL 15 data is never opened by PostgreSQL 19 directly: the entrypoint rejects a major-version mismatch unless `POSTGRES_UPGRADE_TO=19` is explicitly set. The migration uses `pg_upgrade` copy mode (not hard links), checks compatibility first, and retains the original cluster as a sibling `*.pg15-backup` directory. It requires enough free disk space for a second copy of the database.\n\nThe container's persistent application data directory is `/home/container/data` (or the value of `VOXYTOK_DATA_DIR`). By default it contains the embedded PostgreSQL cluster. If `POSTGRES_DATA_DIR` is explicitly set, PostgreSQL stores its cluster at that path instead. Persist and back up the actual PostgreSQL directory in either case; when using the override, that means persisting and backing up both application data and the separate PostgreSQL path if they are different. These paths must survive image changes, restarts and server reinstalls. Never use a reinstall action that clears either path.
+The runtime installs PostgreSQL 19 as its default server, plus PostgreSQL 15 binaries solely to support the opt-in 15→19 migration. Fresh clusters are initialized directly on PostgreSQL 19. Existing PostgreSQL 15 data is never opened by PostgreSQL 19 directly: the entrypoint rejects a major-version mismatch unless `POSTGRES_UPGRADE_TO=19` is explicitly set. The migration uses `pg_upgrade` copy mode (not hard links), checks compatibility first, and retains the original cluster as a sibling `*.pg15-backup` directory. It requires enough free disk space for a second copy of the database.
+
+The container's persistent application data directory is `/home/container/data` (or the value of `VOXYTOK_DATA_DIR`). By default it contains the embedded PostgreSQL cluster. If `POSTGRES_DATA_DIR` is explicitly set, PostgreSQL stores its cluster at that path instead. Persist and back up the actual PostgreSQL directory in either case; when using the override, that means persisting and backing up both application data and the separate PostgreSQL path if they are different. These paths must survive image changes, restarts and server reinstalls. Never use a reinstall action that clears either path.
 
 The application listens on `PORT` inside the container. Pelican's allocation and any host-side port mapping must lead to that same listener. For the existing reverse-proxy arrangement, keep Nginx pointing at the host's actual Wings-published allocation (currently recorded as `192.168.1.116:8533`); do not expose PostgreSQL port 5432.
 
@@ -90,7 +93,8 @@ Restore the matching database backup when rolling back the binary. Do not downgr
 - [ ] Configure `WEBHOOK_URL` and a matching `WEBHOOK_SECRET` if notifications are required.
 - [ ] Keep PostgreSQL private; do not publish port 5432.
 - [ ] Confirm Nginx terminates HTTPS and proxies to the actual Wings allocation.
-- [ ] Back up persistent data before the first start/upgrade.\n- [ ] For an existing PostgreSQL 15 cluster, set `POSTGRES_UPGRADE_TO=19` only after backup, then clear it after successful migration.
+- [ ] Back up persistent data before the first start/upgrade.
+- [ ] For an existing PostgreSQL 15 cluster, set `POSTGRES_UPGRADE_TO=19` only after backup, then clear it after successful migration.
 - [ ] Verify `/readyz` and authenticated API access.
 
 ## Operational notes
