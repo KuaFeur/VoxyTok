@@ -47,7 +47,7 @@ jobs:
       - name: Validate Pelican egg JSON
         run: python -m json.tool deploy/pelican/egg-voxytok.json >/dev/null
       - name: Validate shell entrypoint syntax
-        run: bash -n docker/entrypoint.sh
+        run: bash -n docker/entrypoint.sh docker/upgrade-postgres-15-to-19.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -100,6 +100,8 @@ jobs:
             fi
             sleep 2
           done
+          docker logs voxytok-ci 2>&1 | grep -q "Using embedded PostgreSQL 19"
+          docker exec voxytok-ci bash -lc 'mkdir -p /tmp/voxytok-data-test/postgres && chown -R postgres:postgres /tmp/voxytok-data-test && gosu postgres /usr/lib/postgresql/15/bin/initdb -D /tmp/voxytok-data-test/postgres --username=postgres --encoding=UTF8 --auth-local=trust --auth-host=trust >/dev/null && /usr/local/bin/voxytok-upgrade-postgres-15-to-19 /tmp/voxytok-data-test/postgres /tmp/voxytok-data-test && test "$(cat /tmp/voxytok-data-test/postgres/PG_VERSION)" = 19 && test -s /tmp/voxytok-data-test/postgres.pg15-backup/PG_VERSION'
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/v1/creators)" = "401"
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/oauth/tiktok/callback)" = "404"
           curl --silent --fail http://127.0.0.1:8080/healthz | python3 -c 'import json,sys; data=json.load(sys.stdin); assert "tiktok_provider_configured" not in data'
