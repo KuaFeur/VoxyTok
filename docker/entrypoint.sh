@@ -52,6 +52,16 @@ if [[ ! -s "$PGDATA/PG_VERSION" ]]; then
   run_pg "$PG_BIN/initdb" -D "$PGDATA" --username=postgres --encoding=UTF8 --auth-local=trust --auth-host=trust
 fi
 
+PG_MAJOR="${PG_BIN%/bin}"
+PG_MAJOR="${PG_MAJOR##*/}"
+DATA_MAJOR="$(cat "$PGDATA/PG_VERSION")"
+if [[ "$DATA_MAJOR" != "$PG_MAJOR" ]]; then
+  echo "[VoxyTok] PostgreSQL major-version mismatch: data directory is PostgreSQL $DATA_MAJOR, runtime is PostgreSQL $PG_MAJOR." >&2
+  echo "[VoxyTok] Stop here and migrate the cluster with pg_dump/pg_restore before switching major versions. The existing data has not been modified." >&2
+  exit 1
+fi
+echo "[VoxyTok] Using embedded PostgreSQL $PG_MAJOR."
+
 # Keep the Unix socket inside the persistent PostgreSQL directory so both
 # root-run and unprivileged Pelican containers can manage it without /run chown.
 run_pg mkdir -p "$PG_RUN_DIR"
