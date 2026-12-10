@@ -65,7 +65,7 @@ PG_MAJOR="${PG_MAJOR##*/}"
 DATA_MAJOR="$(cat "$PGDATA/PG_VERSION")"
 if [[ "$DATA_MAJOR" != "$PG_MAJOR" ]]; then
   echo "[VoxyTok] PostgreSQL major-version mismatch: data directory is PostgreSQL $DATA_MAJOR, runtime is PostgreSQL $PG_MAJOR." >&2
-  echo "[VoxyTok] Stop here and migrate the cluster with pg_dump/pg_restore before switching major versions. The existing data has not been modified." >&2
+  echo "[VoxyTok] Stop here. For a PostgreSQL 15 cluster, back it up and restart once with POSTGRES_UPGRADE_TO=19 to run the bundled pg_upgrade migration. Other source versions require a separately planned migration. The existing data has not been modified." >&2
   exit 1
 fi
 echo "[VoxyTok] Using embedded PostgreSQL $PG_MAJOR."
