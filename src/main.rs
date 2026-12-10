@@ -638,6 +638,23 @@ mod tests {
         let manually_reclaimed = claim_delivery(&db).await.unwrap().unwrap();
         assert_eq!(manually_reclaimed.id, delivery_id);
         assert_eq!(manually_reclaimed.attempts, 1);
+
+        // LIVE start events use the same durable webhook outbox without a video row.
+        let live_room_id = format!("live_{}", Uuid::new_v4().simple());
+        let live_event_id = Uuid::new_v4();
+        let live_payload = json!({
+            "event": "tiktok.live.started",
+            "creator": {"id": creator_id, "username": username},
+            "live": {"id": live_room_id}
+        });
+        sqlx::query("INSERT INTO live_events (id,creator_id,platform_room_id,payload) VALUES ($1,$2,$3,$4)")
+            .bind(live_event_id).bind(creator_id).bind(&live_room_id).bind(&live_payload)
+            .execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO deliveries (id,event_payload) VALUES ($1,$2)")
+            .bind(live_event_id).bind(&live_payload).execute(&db).await.unwrap();
+        let live_delivery = claim_delivery(&db).await.unwrap().unwrap();
+        assert_eq!(live_delivery.id, live_event_id);
+        assert_eq!(live_delivery.payload["event"], "tiktok.live.started");
         sqlx::query("DELETE FROM creators WHERE id=$1").bind(creator_id).execute(&db).await.unwrap();
         db.close().await;
     }
