@@ -385,7 +385,7 @@ async fn main() -> anyhow::Result<()> {
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("VoxyTok/1.0.0-rc.2 (+https://github.com/KuaFeur/VoxyTok)")
+        .user_agent("VoxyTok/1.0.0-dev (+https://github.com/KuaFeur/VoxyTok)")
         .build()?;
     let source_http=Client::builder()
         .connect_timeout(Duration::from_secs(5))
@@ -393,7 +393,7 @@ async fn main() -> anyhow::Result<()> {
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("VoxyTok/1.0.0-rc.2 (+https://github.com/KuaFeur/VoxyTok)")
+        .user_agent("VoxyTok/1.0.0-dev (+https://github.com/KuaFeur/VoxyTok)")
         .build()?;
     let mut public_sources: Vec<sources::SourceAdapter> = Vec::new();
     public_sources.push(sources::SourceAdapter::TikTokPublicProfile(sources::TikTokPublicProfileSource::new(source_http.clone())));
