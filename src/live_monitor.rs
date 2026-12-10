@@ -403,7 +403,7 @@ async fn fill_available_slots(
 }
 
 pub async fn run(db: PgPool, client: Client, poll_interval: Duration, max_concurrent_checks: usize) {
-    let concurrency = max_concurrent_checks.clamp(1, 64);
+    let concurrency = max_concurrent_checks.clamp(1, 128);
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
     let mut tasks = tokio::task::JoinSet::new();
     loop {
