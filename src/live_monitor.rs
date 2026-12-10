@@ -374,6 +374,34 @@ async fn poll_one(
     }
 }
 
+async fn fill_available_slots(
+    db: &PgPool,
+    client: &Client,
+    poll_interval: Duration,
+    concurrency: usize,
+    tasks: &mut tokio::task::JoinSet<()>,
+) {
+    let available_slots = concurrency.saturating_sub(tasks.len());
+    if available_slots == 0 {
+        return;
+    }
+    match claim_due_creators(db, available_slots).await {
+        Ok(creators) => {
+            for creator in creators {
+                if tasks.len() >= concurrency {
+                    break;
+                }
+                let task_db = db.clone();
+                let task_client = client.clone();
+                tasks.spawn(async move {
+                    poll_one(task_db, task_client, creator, poll_interval).await;
+                });
+            }
+        }
+        Err(error) => tracing::error!(%error, "could not claim creators for LIVE monitoring"),
+    }
+}
+
 pub async fn run(db: PgPool, client: Client, poll_interval: Duration, max_concurrent_checks: usize) {
     let concurrency = max_concurrent_checks.clamp(1, 64);
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
@@ -381,26 +409,15 @@ pub async fn run(db: PgPool, client: Client, poll_interval: Duration, max_concur
     loop {
         tokio::select! {
             _ = ticker.tick() => {
-                if tasks.len() >= concurrency { continue; }
-                let available_slots = concurrency.saturating_sub(tasks.len());
-                match claim_due_creators(&db, available_slots).await {
-                    Ok(creators) => {
-                        for creator in creators {
-                            if tasks.len() >= concurrency { break; }
-                            let task_db = db.clone();
-                            let task_client = client.clone();
-                            tasks.spawn(async move {
-                                poll_one(task_db, task_client, creator, poll_interval).await;
-                            });
-                        }
-                    }
-                    Err(error) => tracing::error!(%error, "could not claim creators for LIVE monitoring"),
-                }
+                fill_available_slots(&db, &client, poll_interval, concurrency, &mut tasks).await;
             }
             result = tasks.join_next(), if !tasks.is_empty() => {
                 if let Some(Err(error)) = result {
                     tracing::error!(%error, "TikTok LIVE monitoring task failed");
                 }
+                // Refill immediately when a lookup finishes instead of waiting
+                // for the next five-second scheduler tick.
+                fill_available_slots(&db, &client, poll_interval, concurrency, &mut tasks).await;
             }
         }
     }
