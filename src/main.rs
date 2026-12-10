@@ -420,6 +420,13 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(public_monitor::run(public_db, public_sources, public_poll_interval));
     let live_poll_interval_seconds = env::var("LIVE_POLL_INTERVAL_SECONDS")
         .unwrap_or_else(|_| "30".to_owned()).parse::<u64>()?.clamp(10, 300);
+    let live_max_concurrent_checks = env::var("LIVE_MAX_CONCURRENT_CHECKS")
+        .unwrap_or_else(|_| "16".to_owned()).parse::<usize>()?.clamp(1, 64);
+    tracing::info!(
+        poll_interval_seconds = live_poll_interval_seconds,
+        max_concurrent_checks = live_max_concurrent_checks,
+        "TikTok LIVE monitor configured"
+    );
     tokio::spawn(live_monitor::run(
         state.db.clone(),
         Client::builder()
@@ -431,6 +438,7 @@ async fn main() -> anyhow::Result<()> {
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             .build()?,
         Duration::from_secs(live_poll_interval_seconds),
+        live_max_concurrent_checks,
     ));
 
     let protected=Router::new()
