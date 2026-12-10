@@ -139,6 +139,16 @@
       "field_type": "text"
     },
     {
+      "name": "LIVE concurrent checks",
+      "description": "Maximum number of simultaneous public TikTok LIVE status lookups. Default 16; allowed range 1-64. Higher values can increase rate-limit risk.",
+      "env_variable": "LIVE_MAX_CONCURRENT_CHECKS",
+      "default_value": "16",
+      "user_viewable": false,
+      "user_editable": true,
+      "rules": "required|integer|between:1,64",
+      "field_type": "text"
+    },
+    {
       "name": "RSSHub fallback sources",
       "description": "Comma-separated HTTPS RSSHub-compatible base URLs used as fallback instances. Defaults to three public instances; direct TikTok embed retrieval is always enabled.",
       "env_variable": "RSSHUB_BASE_URLS",
