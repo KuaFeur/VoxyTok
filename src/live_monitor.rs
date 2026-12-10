@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use reqwest::{header, Client, StatusCode};
 use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
-use std::{time::Duration};
+use std::time::Duration;
 use uuid::Uuid;
 
 const MAX_CONCURRENT_CHECKS: usize = 8;
