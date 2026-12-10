@@ -5,8 +5,6 @@ use sqlx::{FromRow, PgPool};
 use std::time::Duration;
 use uuid::Uuid;
 
-const MAX_CONCURRENT_CHECKS: usize = 8;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LiveStatus {
     is_live: bool,
@@ -339,18 +337,19 @@ async fn poll_one(
     }
 }
 
-pub async fn run(db: PgPool, client: Client, poll_interval: Duration) {
+pub async fn run(db: PgPool, client: Client, poll_interval: Duration, max_concurrent_checks: usize) {
+    let concurrency = max_concurrent_checks.clamp(1, 64);
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
     let mut tasks = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             _ = ticker.tick() => {
-                if tasks.len() >= MAX_CONCURRENT_CHECKS { continue; }
-                let available_slots = MAX_CONCURRENT_CHECKS.saturating_sub(tasks.len());
+                if tasks.len() >= concurrency { continue; }
+                let available_slots = concurrency.saturating_sub(tasks.len());
                 match claim_due_creators(&db, available_slots).await {
                     Ok(creators) => {
                         for creator in creators {
-                            if tasks.len() >= MAX_CONCURRENT_CHECKS { break; }
+                            if tasks.len() >= concurrency { break; }
                             let task_db = db.clone();
                             let task_client = client.clone();
                             tasks.spawn(async move {
