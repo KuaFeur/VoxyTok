@@ -15,7 +15,7 @@ For an existing PostgreSQL 15 instance:
 5. The original cluster is retained beside the new cluster as `postgres.pg15-backup` (or the matching sibling path when `POSTGRES_DATA_DIR` is customized).
 6. Verify `/readyz`, API access, logs and webhook delivery, then clear `POSTGRES_UPGRADE_TO`.
 
-The migration requires free disk space for a second copy of the database. The automated path currently supports PostgreSQL 15 only; other source major versions must not be forced through this switch. Keep both the external backup and retained old cluster until the upgrade is accepted.
+The migration requires free disk space for a second copy of the database. The automated path currently supports PostgreSQL 15 only; other source major versions must not be forced through this migration. Keep both the external backup and retained old cluster until the upgrade is accepted.
 
 ## What changes in the consuming bot?
 
@@ -136,4 +136,4 @@ The status endpoints are unofficial public web surfaces and can change. TikTok d
 
 ### Rollback using the retained PostgreSQL 15 cluster
 
-After the migration, the original PostgreSQL 15 data directory is kept as a sibling `*.pg15-backup`. If V1.0.0 must be rolled back, stop the server, preserve the PostgreSQL 19 directory for diagnosis, move it aside, rename the retained PostgreSQL 15 backup to the original `PGDATA` path, restore the previous RC2 image digest, and leave `POSTGRES_UPGRADE_TO` empty. This restores the exact pre-upgrade database state and loses database changes made after the migration; reconcile them from the preserved PostgreSQL 19 copy before finalizing rollback. The backup path is a sibling of the configured `POSTGRES_DATA_DIR`.
+After the migration, the original PostgreSQL 15 data directory is kept as a sibling `*.pg15-backup`. If V1.0.0 must be rolled back, stop the server, preserve the PostgreSQL 19 directory for diagnosis, move it aside, rename the retained PostgreSQL 15 backup to the original `PGDATA` path, restore the previous RC2 image digest. This restores the exact pre-upgrade database state and loses database changes made after the migration; reconcile them from the preserved PostgreSQL 19 copy before finalizing rollback. The backup path is a sibling of the configured `POSTGRES_DATA_DIR`.
