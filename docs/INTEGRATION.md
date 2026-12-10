@@ -27,7 +27,7 @@ const creator = await response.json();
 // Persist creator.id in your own database if you need to manage this subscription.
 ```
 
-The first successful source lookup creates a baseline without replaying the creator's existing catalogue. Later discoveries are sent to your webhook.
+The first successful source lookup creates a baseline without replaying the creator's existing catalogue. Later video discoveries and detected LIVE starts are sent to your webhook.
 
 ## Inspect monitoring health
 
@@ -74,12 +74,12 @@ For production, configure `WEBHOOK_SECRET` and reject unsigned requests.
 
 ## Delivery and idempotency
 
-Webhook delivery is at-least-once. Persist each `Idempotency-Key` in your application's database. Check it before performing the side effect, and record successful processing. Return a successful 2xx response only after your application has accepted the event. Return a non-2xx response for transient failures so VoxyTok can retry.
+Webhook delivery is at-least-once. Persist each `Idempotency-Key` in your application's database. Check it before performing the side effect, and record successful processing. Return a successful 2xx response only after your application has accepted the event. Return a non-2xx response for transient failures so VoxyTok can retry. Both video and LIVE-start events use this same delivery contract.
 
 ## Discord.js example
 
-See [examples/discord.js](../examples/discord.js/) for a minimal Discord.js v14 receiver example. The consuming bot owns its commands, permissions and channel presentation. VoxyTok remains platform-agnostic.
+See [examples/discord.js](../examples/discord.js/) for a minimal Discord.js v14 receiver example. The consuming bot owns its commands, permissions and channel presentation. The example handles both `tiktok.video.published` and `tiktok.live.started`. VoxyTok remains platform-agnostic.
 
 ## Detection expectations
 
-VoxyTok polls public sources on a configurable interval (five minutes by default). The direct public-profile adapter is tried first; an RSSHub-compatible feed adapter is used as a fallback. Source-specific rate limits and errors trigger cooldowns and backoff. No public TikTok source can honestly be promised as unlimited or guaranteed real-time; a TikTok challenge or upstream outage can delay notifications.
+Video monitoring polls public profile sources on a configurable interval (five minutes by default). LIVE monitoring is a separate process with its own interval (30 seconds by default), using TikTok's public LIVE status endpoint and the public LIVE page as a fallback. Only `tiktok.live.started` is emitted: there are no LIVE-ended, chat, gift or viewer-count events. Shared host cooldowns and per-creator backoff reduce pressure after rate limits or access challenges. These are unofficial public web surfaces, not an official TikTok event API; upstream changes or outages can delay notifications, so the interval is not a guaranteed end-to-end latency.
