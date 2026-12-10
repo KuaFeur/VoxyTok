@@ -7,7 +7,7 @@
   "exported_at": "2026-11-24T00:00:00+00:00",
   "name": "VoxyTok",
   "author": "Kua <https://github.com/KuaFeur>",
-  "description": "VoxyTok 1.0.0 — public TikTok video and LIVE-start monitoring by username. One isolated instance for one bot/application, multi-source polling and embedded PostgreSQL. TikTok OAuth has been removed completely.",
+  "description": "VoxyTok 1.0.0 — public TikTok video and LIVE-start monitoring by username. Embedded PostgreSQL 19, with an opt-in PostgreSQL 15 to 19 in-place upgrade that retains the original cluster. TikTok OAuth has been removed completely.",
   "features": null,
   "docker_images": {
     "ghcr.io/kuafeur/voxytok:latest": "ghcr.io/kuafeur/voxytok:latest"
@@ -106,6 +106,16 @@
       "user_viewable": false,
       "user_editable": false,
       "rules": "required|integer|between:1,65535",
+      "field_type": "text"
+    },
+    {
+      "name": "Upgrade embedded PostgreSQL 15 to 19",
+      "description": "Set to 19 for one startup only after taking a complete backup. Copies the PostgreSQL 15 cluster to PostgreSQL 19 and retains the original cluster beside it. Leave empty for normal starts.",
+      "env_variable": "POSTGRES_UPGRADE_TO",
+      "default_value": "",
+      "user_viewable": false,
+      "user_editable": true,
+      "rules": "nullable|in:19",
       "field_type": "text"
     },
     {
