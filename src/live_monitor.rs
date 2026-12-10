@@ -278,7 +278,11 @@ async fn record_success(
 
     let new_session = is_new_live_session(previous.0, previous.1.as_deref(), &status);
     let detected_room_id = status.room_id.clone();
-    let live_started_at = status.started_at.clone();
+    let detection_latency_ms = status.started_at.as_ref().map(|started_at| {
+        Utc::now().timestamp_millis()
+            .saturating_sub(started_at.timestamp_millis())
+            .max(0)
+    });
 
     if new_session {
         let room_id = status.room_id.as_deref()
@@ -421,7 +425,7 @@ pub async fn run(db: PgPool, client: Client, poll_interval: Duration, max_concur
                 }
                 // Refill immediately when a lookup finishes instead of waiting
                 // for the next five-second scheduler tick.
-                fill_available_slots(&db, &client, poll_interval, concurrency, &mut tasks).await;
+                fill_available_slots(&db, &client, poll_interval, concurrency, &base_url, &mut tasks).await;
             }
         }
     }
