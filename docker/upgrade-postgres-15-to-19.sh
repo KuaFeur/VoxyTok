@@ -40,7 +40,7 @@ if [[ "$OLD_MAJOR" != "15" ]]; then
   echo "[VoxyTok] Automatic upgrade supports PostgreSQL 15 -> 19 only; found PostgreSQL $OLD_MAJOR." >&2
   exit 1
 fi
-for binary in "$OLD_BIN/pg_ctl" "$OLD_BIN/pg_upgrade" "$OLD_BIN/pg_controldata" "$OLD_BIN/psql" "$NEW_BIN/initdb" "$NEW_BIN/pg_upgrade"; do
+for binary in "$OLD_BIN/pg_ctl" "$OLD_BIN/pg_upgrade" "$OLD_BIN/pg_controldata" "$OLD_BIN/psql" "$NEW_BIN/initdb" "$NEW_BIN/pg_upgrade" "$NEW_BIN/pg_ctl" "$NEW_BIN/vacuumdb"; do
   if [[ ! -x "$binary" ]]; then
     echo "[VoxyTok] Required PostgreSQL upgrade binary is missing: $binary" >&2
     exit 1
@@ -117,6 +117,20 @@ fi
 if [[ "$(id -u)" -eq 0 ]]; then
   chown -R postgres:postgres "$PGDATA" "$BACKUP_DATA"
 fi
+
+# pg_upgrade's generated scripts still reference the pre-swap paths. In
+# particular, delete_old_cluster.sh would target the new PGDATA after the swap.
+rm -f "$WORK_DIR/analyze_new_cluster.sh" "$WORK_DIR/delete_old_cluster.sh"
+
+echo "[VoxyTok] Refreshing PostgreSQL 19 planner statistics..."
+run_pg "$NEW_BIN/pg_ctl" -D "$PGDATA" -o "-c listen_addresses=127.0.0.1 -c unix_socket_directories=$SOCKET_DIR -c port=50433" -w start
+if ! run_pg "$NEW_BIN/vacuumdb" --all --analyze-in-stages --missing-stats-only -h "$SOCKET_DIR" -p 50433 -U postgres; then
+  echo "[VoxyTok] Warning: staged statistics refresh failed; the database is still upgraded and can be analyzed later." >&2
+fi
+if ! run_pg "$NEW_BIN/vacuumdb" --all --analyze-only -h "$SOCKET_DIR" -p 50433 -U postgres; then
+  echo "[VoxyTok] Warning: full statistics refresh failed; the database is still upgraded and can be analyzed later." >&2
+fi
+run_pg "$NEW_BIN/pg_ctl" -D "$PGDATA" -m fast -w stop
 
 echo "[VoxyTok] PostgreSQL 19 upgrade completed. Original PostgreSQL 15 cluster retained at: $BACKUP_DATA"
 echo "[VoxyTok] Keep the backup until application readiness and webhook delivery have been verified."
