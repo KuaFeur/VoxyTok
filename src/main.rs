@@ -470,6 +470,18 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    async fn mock_live_status(State(requests): State<Arc<AtomicUsize>>) -> Json<Value> {
+        requests.fetch_add(1, Ordering::Relaxed);
+        Json(json!({
+            "statusCode": 0,
+            "data": { "liveRoom": { "status": 4 } }
+        }))
+    }
 
     #[tokio::test]
     async fn postgres_publication_outbox_is_idempotent() {
@@ -693,6 +705,49 @@ mod tests {
             "SELECT COUNT(*) FROM deliveries WHERE live_event_id=$1",
         ).bind(live_event_id).fetch_one(&db).await.unwrap();
         assert_eq!(orphaned_live_deliveries, 0, "deleting a creator must cancel its pending LIVE delivery");
+
+        // Exercise immediate scheduler refill against a local mock endpoint.
+        // This verifies queue throughput without generating requests to TikTok.
+        let load_prefix = format!("live_load_{}_", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO creators (id, username, enabled)
+             SELECT gen_random_uuid(), $1 || g::text, TRUE FROM generate_series(1, 250) AS g",
+        ).bind(&load_prefix).execute(&db).await.unwrap();
+        let mock_requests = Arc::new(AtomicUsize::new(0));
+        let mock_app = Router::new()
+            .route("/api-live/user/room/", get(mock_live_status))
+            .with_state(mock_requests.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_address = listener.local_addr().unwrap();
+        let mock_server = tokio::spawn(async move {
+            axum::serve(listener, mock_app).await.unwrap();
+        });
+        let mock_client = Client::builder()
+            .connect_timeout(Duration::from_secs(1))
+            .timeout(Duration::from_secs(2))
+            .build().unwrap();
+        let mock_base_url = Url::parse(&format!("http://{mock_address}")).unwrap();
+        let scheduler = tokio::spawn(live_monitor::run(
+            db.clone(),
+            mock_client,
+            Duration::from_secs(300),
+            32,
+            mock_base_url,
+        ));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        scheduler.abort();
+        let _ = scheduler.await;
+        mock_server.abort();
+        let checked_creators: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM creator_live_states s
+             JOIN creators c ON c.id=s.creator_id
+             WHERE c.username LIKE $1 || '%' AND s.last_checked_at IS NOT NULL",
+        ).bind(&load_prefix).fetch_one(&db).await.unwrap();
+        assert!(mock_requests.load(Ordering::Relaxed) > 32,
+            "scheduler should refill slots immediately after completed checks");
+        assert!(checked_creators > 32,
+            "scheduler should process more than its initial concurrency batch");
+
         db.close().await;
     }
 
