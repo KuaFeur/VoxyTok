@@ -502,6 +502,8 @@ mod tests {
         sqlx::raw_sql(include_str!("../migrations/0004_worker_reliability.sql")).execute(&db).await.unwrap();
         sqlx::raw_sql(include_str!("../migrations/0008_remove_tiktok_oauth.sql")).execute(&db).await.unwrap();
         sqlx::raw_sql(include_str!("../migrations/0009_live_events.sql")).execute(&db).await.unwrap();
+        // Startup applies SQL migrations on every boot; the LIVE migration must be idempotent.
+        sqlx::raw_sql(include_str!("../migrations/0009_live_events.sql")).execute(&db).await.unwrap();
 
         let (legacy_enabled, legacy_schedule, legacy_error):(bool,Option<DateTime<Utc>>,Option<String>) = sqlx::query_as(
             "SELECT enabled,next_poll_at,last_error FROM creators WHERE id=$1",
@@ -650,6 +652,12 @@ mod tests {
         sqlx::query("INSERT INTO live_events (id,creator_id,platform_room_id,payload) VALUES ($1,$2,$3,$4)")
             .bind(live_event_id).bind(creator_id).bind(&live_room_id).bind(&live_payload)
             .execute(&db).await.unwrap();
+        let duplicate_live = sqlx::query(
+            "INSERT INTO live_events (id,creator_id,platform_room_id,payload) VALUES ($1,$2,$3,$4)
+             ON CONFLICT (creator_id,platform_room_id) DO NOTHING",
+        ).bind(Uuid::new_v4()).bind(creator_id).bind(&live_room_id).bind(&live_payload)
+            .execute(&db).await.unwrap();
+        assert_eq!(duplicate_live.rows_affected(), 0, "one LIVE room must produce one event");
         sqlx::query("INSERT INTO deliveries (id,event_payload) VALUES ($1,$2)")
             .bind(live_event_id).bind(&live_payload).execute(&db).await.unwrap();
         let live_delivery = claim_delivery(&db).await.unwrap().unwrap();
