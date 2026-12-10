@@ -31,8 +31,8 @@ flowchart TD
 
 1. Your bot calls `POST /api/v1/creators` with `{"username":"@creator"}`.
 2. VoxyTok schedules a first public-profile lookup.
-3. The first successful lookup establishes a baseline; historical videos are not replayed.
-4. Later discoveries are normalized, deduplicated and queued.
+3. The first successful video lookup establishes a baseline; historical videos are not replayed. The first LIVE check also establishes a silent baseline if the creator is already live.
+4. Later video discoveries and observed LIVE starts are normalized, deduplicated and queued.
 5. VoxyTok sends signed webhook events to the one destination configured for this instance. Video and LIVE-start events have separate monitors and event types.
 
 ## Acquisition and rate limits
