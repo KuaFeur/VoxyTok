@@ -62,6 +62,7 @@ fn parse_status_and_room(value: &Value) -> anyhow::Result<LiveStatus> {
     match status {
         2 => {
             let room_id = room.get("roomId").or_else(|| room.get("id"))
+                .or_else(|| value.pointer("/data/user/roomId"))
                 .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_i64().map(|n| n.to_string())))
                 .filter(|value| !value.is_empty() && value != "0")
                 .ok_or_else(|| anyhow::anyhow!("TikTok reports LIVE but did not provide a room ID"))?;
