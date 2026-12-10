@@ -386,6 +386,25 @@ mod tests {
     }
 
     #[test]
+    fn reads_room_id_from_tiktok_user_payload() {
+        let value = json!({
+            "data": {
+                "user": {"roomId":"789"},
+                "liveRoom": {"status":2}
+            }
+        });
+        assert_eq!(parse_status_and_room(&value).unwrap().room_id.as_deref(), Some("789"));
+    }
+
+    #[test]
+    fn shares_rate_limit_and_access_challenge_cooldowns() {
+        assert_eq!(shared_cooldown_seconds("TikTok returned rate-limited (Retry-After: 240)"), Some(240));
+        assert_eq!(shared_cooldown_seconds("TikTok returned rate-limited (Retry-After: unknown)"), Some(900));
+        assert_eq!(shared_cooldown_seconds("TikTok LIVE page returned an access challenge"), Some(1800));
+        assert_eq!(shared_cooldown_seconds("temporary network timeout"), None);
+    }
+
+    #[test]
     fn supports_sigi_state_live_room_shape() {
         let value = json!({
             "LiveRoom": {
