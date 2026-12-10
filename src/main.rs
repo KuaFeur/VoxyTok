@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 mod sources;
 mod public_monitor;
+mod live_monitor;
 
 type HmacSha256 = Hmac<Sha256>;
 #[derive(Clone)]
@@ -260,10 +261,10 @@ async fn ingest_event(
 async fn list_events(State(state): State<AppState>) -> Result<Json<Vec<Value>>, StatusCode> {
     let rows = sqlx::query_scalar::<_, Value>(
         "SELECT jsonb_build_object('video_id',v.id,'creator_id',v.creator_id,
-         'platform_video_id',v.platform_video_id,'payload',v.payload,'published_at',v.published_at,
-         'detected_at',v.detected_at,'delivery',jsonb_build_object('id',d.id,'status',d.status,
+         'platform_video_id',v.platform_video_id,'payload',COALESCE(d.event_payload,v.payload),'published_at',v.published_at,
+         'detected_at',COALESCE(v.detected_at,d.created_at),'delivery',jsonb_build_object('id',d.id,'status',d.status,
          'attempts',d.attempts,'last_error',d.last_error,'delivered_at',d.delivered_at))
-         FROM videos v JOIN deliveries d ON d.video_id=v.id ORDER BY v.detected_at DESC LIMIT 100",
+         FROM deliveries d LEFT JOIN videos v ON d.video_id=v.id ORDER BY d.created_at DESC LIMIT 100",
     ).fetch_all(&state.db).await
         .map_err(|error| { tracing::error!(%error, "could not list events"); StatusCode::INTERNAL_SERVER_ERROR })?;
     Ok(Json(rows))
@@ -287,8 +288,8 @@ async fn claim_delivery(db: &PgPool) -> anyhow::Result<Option<ClaimedDelivery>> 
          AND next_attempt_at<=NOW() ORDER BY next_attempt_at,created_at
          FOR UPDATE SKIP LOCKED LIMIT 1)
          UPDATE deliveries d SET status='processing',attempts=d.attempts+1,processing_started_at=NOW()
-         FROM candidate c,videos v WHERE d.id=c.id AND v.id=d.video_id
-         RETURNING d.id,d.attempts,v.payload",
+         FROM candidate c LEFT JOIN videos v ON v.id=d.video_id WHERE d.id=c.id
+         RETURNING d.id,d.attempts,COALESCE(d.event_payload,v.payload) AS payload",
     ).fetch_optional(db).await?)
 }
 
@@ -357,6 +358,7 @@ async fn main() -> anyhow::Result<()> {
         sqlx::raw_sql(include_str!("../migrations/0006_public_profile_sources.sql")).execute(&mut *migration_connection).await?;
         sqlx::raw_sql(include_str!("../migrations/0007_shared_source_cooldowns.sql")).execute(&mut *migration_connection).await?;
         sqlx::raw_sql(include_str!("../migrations/0008_remove_tiktok_oauth.sql")).execute(&mut *migration_connection).await?;
+        sqlx::raw_sql(include_str!("../migrations/0009_live_events.sql")).execute(&mut *migration_connection).await?;
         Ok(())
     }.await;
     let unlock_result = sqlx::query("SELECT pg_advisory_unlock($1)")
@@ -411,6 +413,20 @@ async fn main() -> anyhow::Result<()> {
     };
     tokio::spawn(dispatch_loop(state.clone()));
     tokio::spawn(public_monitor::run(public_db, public_sources, public_poll_interval));
+    let live_poll_interval_seconds = env::var("LIVE_POLL_INTERVAL_SECONDS")
+        .unwrap_or_else(|_| "30".to_owned()).parse::<u64>()?.clamp(10, 300);
+    tokio::spawn(live_monitor::run(
+        state.db.clone(),
+        Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .build()?,
+        Duration::from_secs(live_poll_interval_seconds),
+    ));
 
     let protected=Router::new()
         .route("/creators",post(create_creator).get(list_creators))
