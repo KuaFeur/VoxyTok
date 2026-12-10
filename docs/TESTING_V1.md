@@ -123,7 +123,23 @@ A delivered event should show `delivery.status = "delivered"`. If the receiver i
 
 Do not treat the initial baseline as a new-video notification. TikTok's public embed path exposes only a limited recent-video window; a burst of more than ten videos between successful observations can be missed. RSSHub instances are intermediaries over public TikTok pages, not independent official TikTok APIs. Monitoring is best-effort, not guaranteed real-time or complete archival.
 
-## 5. Verify persistence and recovery
+## 5. Verify LIVE-start monitoring
+
+Use a public test creator account that you control and can start a LIVE on.
+
+1. Set `LIVE_POLL_INTERVAL_SECONDS=30` (or use the Egg default).
+2. Add the creator through the normal `POST /api/v1/creators` flow. No additional LIVE subscription or bot-side setting is required.
+3. Start a TikTok LIVE and record the actual start time.
+4. Confirm exactly one `tiktok.live.started` webhook is received with the expected creator username, room ID and public LIVE URL.
+5. Keep the same LIVE running through several status checks. Confirm no duplicate start notification is sent for that room ID.
+6. Restart VoxyTok while that same LIVE is still active. Confirm the persisted room state prevents a second notification.
+7. End the test LIVE and start a new session later. Confirm the new room ID produces one new start notification. VoxyTok does not send an event when the previous LIVE ends.
+8. Record the LIVE start time, detection time, webhook receipt time and observed latency. Repeat with multiple creators and over a sustained test window.
+9. During a controlled test, inspect logs and verify that an upstream rate limit/access challenge pauses TikTok LIVE checks through a shared host cooldown rather than triggering a burst of fallback requests.
+
+A LIVE that starts and ends entirely between polling checks may be missed. Do not claim real-time guarantees from the configured interval alone.
+
+## 6. Verify persistence and recovery
 
 1. Add a creator and deliver at least one synthetic webhook event.
 2. Stop and start the Pelican server without reinstalling it.
@@ -134,7 +150,7 @@ Do not treat the initial baseline as a new-video notification. TikTok's public e
 
 Never test restore by overwriting the production data directory.
 
-## 6. Acceptance record
+## 7. Acceptance record
 
 - [ ] Fresh Pelican Egg import succeeds.
 - [ ] Container starts and `/readyz` returns HTTP 200.
@@ -146,6 +162,10 @@ Never test restore by overwriting the production data directory.
 - [ ] Webhook retry succeeds after a temporary receiver failure.
 - [ ] Real public TikTok profile baseline succeeds.
 - [ ] A later real publication reaches the webhook.
+- [ ] A real LIVE start reaches the webhook as `tiktok.live.started`.
+- [ ] The same LIVE room produces no duplicate notification after repeated checks or service restart.
+- [ ] A later LIVE session produces one new start notification.
+- [ ] LIVE detection latency is measured across multiple test sessions.
 - [ ] Restart preserves creators and delivery history.
 - [ ] Backup restore succeeds on a separate disposable instance.
 
