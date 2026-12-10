@@ -33,10 +33,14 @@ CREATE TABLE IF NOT EXISTS creator_live_states (
     room_id TEXT,
     last_checked_at TIMESTAMPTZ,
     next_check_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    lease_until TIMESTAMPTZ,
     consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
     last_error TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE creator_live_states
+    ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS creator_live_states_due_idx
     ON creator_live_states (next_check_at, updated_at);
