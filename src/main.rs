@@ -261,11 +261,15 @@ async fn ingest_event(
 async fn list_events(State(state): State<AppState>) -> Result<Json<Vec<Value>>, StatusCode> {
     let rows = sqlx::query_scalar::<_, Value>(
         "SELECT jsonb_build_object('event_id',d.id,'event_type',COALESCE(d.event_payload->>'event',v.payload->>'event'),
-         'video_id',v.id,'creator_id',COALESCE(v.creator_id,(d.event_payload->'creator'->>'id')::uuid),
-         'platform_video_id',v.platform_video_id,'payload',COALESCE(d.event_payload,v.payload),'published_at',v.published_at,
-         'detected_at',COALESCE(v.detected_at,d.created_at),'delivery',jsonb_build_object('id',d.id,'status',d.status,
+         'creator_id',COALESCE(v.creator_id,le.creator_id),'video_id',v.id,'live_event_id',le.id,
+         'platform_video_id',v.platform_video_id,'platform_room_id',le.platform_room_id,
+         'payload',COALESCE(d.event_payload,v.payload),'published_at',v.published_at,
+         'detected_at',COALESCE(v.detected_at,le.detected_at,d.created_at),
+         'delivery',jsonb_build_object('id',d.id,'status',d.status,
          'attempts',d.attempts,'last_error',d.last_error,'delivered_at',d.delivered_at))
-         FROM deliveries d LEFT JOIN videos v ON d.video_id=v.id ORDER BY d.created_at DESC LIMIT 100",
+         FROM deliveries d LEFT JOIN videos v ON d.video_id=v.id
+         LEFT JOIN live_events le ON d.live_event_id=le.id
+         ORDER BY d.created_at DESC LIMIT 100",
     ).fetch_all(&state.db).await
         .map_err(|error| { tracing::error!(%error, "could not list events"); StatusCode::INTERNAL_SERVER_ERROR })?;
     Ok(Json(rows))
