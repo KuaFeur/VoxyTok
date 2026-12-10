@@ -26,17 +26,16 @@ fn json_status(value: &Value) -> Option<i64> {
 
 fn find_live_room(value: &Value) -> Option<&Value> {
     if let Some(object) = value.as_object() {
-        if let Some(room) = object.get("liveRoom") {
-            if room.get("status").is_some() {
-                return Some(room);
-            }
+        if let Some(room) = object.get("liveRoom")
+            && room.get("status").is_some()
+        {
+            return Some(room);
         }
-        if let Some(user_info) = object.get("liveRoomUserInfo") {
-            if let Some(room) = user_info.get("liveRoom") {
-                if room.get("status").is_some() {
-                    return Some(room);
-                }
-            }
+        if let Some(user_info) = object.get("liveRoomUserInfo")
+            && let Some(room) = user_info.get("liveRoom")
+            && room.get("status").is_some()
+        {
+            return Some(room);
         }
         for child in object.values() {
             if let Some(found) = find_live_room(child) {
