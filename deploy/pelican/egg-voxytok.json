@@ -7,7 +7,7 @@
   "exported_at": "2026-11-24T00:00:00+00:00",
   "name": "VoxyTok",
   "author": "Kua <https://github.com/KuaFeur>",
-  "description": "VoxyTok 1.0.0 — public TikTok video and LIVE-start monitoring by username. Embedded PostgreSQL 19, with an opt-in PostgreSQL 15 to 19 in-place upgrade that retains the original cluster. TikTok OAuth has been removed completely.",
+  "description": "VoxyTok 1.0.0 — public TikTok video and LIVE-start monitoring by username. Embedded PostgreSQL 19, with an opt-in PostgreSQL 15 to 19 copy-mode upgrade that retains the original cluster. TikTok OAuth has been removed completely.",
   "features": null,
   "docker_images": {
     "ghcr.io/kuafeur/voxytok:latest": "ghcr.io/kuafeur/voxytok:latest"
