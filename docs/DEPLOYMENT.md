@@ -80,6 +80,8 @@ The application listens on `PORT` inside the container. Pelican's allocation and
 5. Set the previous container image digest/reference and start the server.
 6. Recheck `/readyz`, authenticated `/api/v1/creators`, logs and webhook delivery.
 
+For a PostgreSQL 15→19 upgrade, the retained sibling cluster is also a rollback source. With the server stopped, preserve the current PostgreSQL 19 directory for diagnosis, move it aside, then rename the retained `*.pg15-backup` directory back to the original `PGDATA` path and restore the previous RC2 image digest. Leave `POSTGRES_UPGRADE_TO` empty. This rolls the database back to the exact pre-upgrade state and therefore discards database changes made after the migration; reconcile those separately before completing rollback. The backup directory is a sibling of the configured `POSTGRES_DATA_DIR`, not necessarily under the default data path.
+
 Restore the matching database backup when rolling back the binary. Do not downgrade the image while leaving a database that may have been changed by a newer migration unless that compatibility has been explicitly verified.
 
 ## First deployment checklist
