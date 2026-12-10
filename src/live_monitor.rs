@@ -1,0 +1,346 @@
+use chrono::{DateTime, Utc};
+use reqwest::{header, Client, StatusCode};
+use serde_json::{json, Value};
+use sqlx::{FromRow, PgPool};
+use std::{time::Duration};
+use uuid::Uuid;
+
+const LIVE_SOURCE_HOST: &str = "tiktok.com";
+const MAX_CONCURRENT_CHECKS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LiveStatus {
+    is_live: bool,
+    room_id: Option<String>,
+    started_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, FromRow)]
+struct DueCreator {
+    id: Uuid,
+    username: String,
+}
+
+fn json_status(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_str()?.parse().ok())
+}
+
+fn find_live_room(value: &Value) -> Option<&Value> {
+    if let Some(object) = value.as_object() {
+        if let Some(room) = object.get("liveRoom") {
+            if room.get("status").is_some() {
+                return Some(room);
+            }
+        }
+        if let Some(user_info) = object.get("liveRoomUserInfo") {
+            if let Some(room) = user_info.get("liveRoom") {
+                if room.get("status").is_some() {
+                    return Some(room);
+                }
+            }
+        }
+        for child in object.values() {
+            if let Some(found) = find_live_room(child) {
+                return Some(found);
+            }
+        }
+    } else if let Some(array) = value.as_array() {
+        for child in array {
+            if let Some(found) = find_live_room(child) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn parse_status_and_room(value: &Value) -> anyhow::Result<LiveStatus> {
+    let room = find_live_room(value)
+        .ok_or_else(|| anyhow::anyhow!("TikTok response does not contain a liveRoom status"))?;
+    let status = room.get("status").and_then(json_status)
+        .ok_or_else(|| anyhow::anyhow!("TikTok liveRoom status is missing or invalid"))?;
+    match status {
+        2 => {
+            let room_id = room.get("roomId").or_else(|| room.get("id"))
+                .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_i64().map(|n| n.to_string())))
+                .filter(|value| !value.is_empty() && value != "0")
+                .ok_or_else(|| anyhow::anyhow!("TikTok reports LIVE but did not provide a room ID"))?;
+            let started_at = room.get("createTime").or_else(|| room.get("startTime"))
+                .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
+                .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0));
+            Ok(LiveStatus { is_live: true, room_id: Some(room_id), started_at })
+        }
+        4 => Ok(LiveStatus { is_live: false, room_id: None, started_at: None }),
+        other => anyhow::bail!("TikTok returned an unsupported liveRoom status: {other}"),
+    }
+}
+
+fn extract_embedded_state(html: &str) -> anyhow::Result<Value> {
+    for marker in ["id=\"SIGI_STATE\"", "id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\""] {
+        if let Some(marker_pos) = html.find(marker) {
+            let script_start = html[marker_pos..].find('>')
+                .map(|offset| marker_pos + offset + 1)
+                .ok_or_else(|| anyhow::anyhow!("TikTok LIVE page has an invalid state script"))?;
+            let script_end = html[script_start..].find("</script>")
+                .map(|offset| script_start + offset)
+                .ok_or_else(|| anyhow::anyhow!("TikTok LIVE page state script is not closed"))?;
+            if let Ok(value) = serde_json::from_str::<Value>(html[script_start..script_end].trim()) {
+                return Ok(value);
+            }
+        }
+    }
+    anyhow::bail!("TikTok LIVE page does not expose a parseable embedded state")
+}
+
+async fn fetch_api_status(client: &Client, username: &str) -> anyhow::Result<LiveStatus> {
+    let response = client.get("https://www.tiktok.com/api-live/user/room/")
+        .query(&[("uniqueId", username), ("sourceType", "54")])
+        .header(header::ACCEPT, "application/json, text/plain, */*")
+        .header(header::REFERER, format!("https://www.tiktok.com/@{username}/live"))
+        .send().await?;
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response.headers().get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()).unwrap_or("unknown");
+        anyhow::bail!("TikTok LIVE status endpoint rate-limited the request (Retry-After: {retry_after})");
+    }
+    if status == StatusCode::FORBIDDEN {
+        anyhow::bail!("TikTok LIVE status endpoint denied access (HTTP 403)");
+    }
+    if !status.is_success() {
+        anyhow::bail!("TikTok LIVE status endpoint returned HTTP {status}");
+    }
+    let body: Value = response.json().await?;
+    if let Some(code) = body.get("statusCode").and_then(json_status) {
+        if code != 0 {
+            anyhow::bail!("TikTok LIVE status endpoint returned statusCode {code}");
+        }
+    }
+    parse_status_and_room(&body)
+}
+
+async fn fetch_page_status(client: &Client, username: &str) -> anyhow::Result<LiveStatus> {
+    let response = client.get(format!("https://www.tiktok.com/@{username}/live"))
+        .header(header::ACCEPT, "text/html,application/xhtml+xml")
+        .send().await?;
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::FORBIDDEN {
+        anyhow::bail!("TikTok LIVE page is rate-limited or access-restricted (HTTP {status})");
+    }
+    if !status.is_success() {
+        anyhow::bail!("TikTok LIVE page returned HTTP {status}");
+    }
+    let html = response.text().await?;
+    if html.to_ascii_lowercase().contains("captcha") && !html.contains("SIGI_STATE") {
+        anyhow::bail!("TikTok LIVE page returned an access challenge");
+    }
+    parse_status_and_room(&extract_embedded_state(&html)?)
+}
+
+async fn fetch_live_status(client: &Client, username: &str) -> anyhow::Result<LiveStatus> {
+    match fetch_api_status(client, username).await {
+        Ok(status) => Ok(status),
+        Err(api_error) => {
+            tracing::debug!(creator = %username, %api_error, "TikTok LIVE API lookup failed; trying the public LIVE page");
+            fetch_page_status(client, username).await
+                .map_err(|page_error| anyhow::anyhow!("LIVE API failed ({api_error}); public page fallback failed ({page_error})"))
+        }
+    }
+}
+
+async fn claim_due_creators(db: &PgPool) -> anyhow::Result<Vec<DueCreator>> {
+    let mut tx = db.begin().await?;
+    let creators = sqlx::query_as::<_, DueCreator>(
+        "WITH due AS (
+            SELECT c.id, c.username
+            FROM creators c
+            LEFT JOIN creator_live_states s ON s.creator_id = c.id
+            WHERE c.enabled = TRUE
+              AND COALESCE(s.next_check_at, NOW()) <= NOW()
+              AND (s.lease_until IS NULL OR s.lease_until < NOW())
+            ORDER BY COALESCE(s.next_check_at, NOW()), c.created_at
+            FOR UPDATE OF c SKIP LOCKED
+            LIMIT $1
+         )
+         INSERT INTO creator_live_states (creator_id, next_check_at, lease_until)
+         SELECT id, NOW(), NOW() + INTERVAL '90 seconds' FROM due
+         ON CONFLICT (creator_id) DO UPDATE
+            SET lease_until = EXCLUDED.lease_until, updated_at = NOW()
+         RETURNING creator_id AS id, (SELECT username FROM creators WHERE creators.id = creator_live_states.creator_id) AS username"
+    )
+    .bind(MAX_CONCURRENT_CHECKS as i64)
+    .fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(creators)
+}
+
+async fn record_failure(db: &PgPool, creator_id: Uuid, message: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE creator_live_states
+         SET consecutive_failures = consecutive_failures + 1,
+             last_checked_at = NOW(),
+             next_check_at = NOW() + (LEAST(60 * (1 << LEAST(consecutive_failures, 8)), 3600) * INTERVAL '1 second'),
+             lease_until = NULL,
+             last_error = $2,
+             updated_at = NOW()
+         WHERE creator_id = $1"
+    )
+    .bind(creator_id)
+    .bind(message.chars().take(1000).collect::<String>())
+    .execute(db).await?;
+    Ok(())
+}
+
+async fn record_success(
+    db: &PgPool,
+    creator: &DueCreator,
+    status: LiveStatus,
+    poll_interval: Duration,
+) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    let previous = sqlx::query_as::<_, (Option<bool>, Option<String>)>(
+        "SELECT is_live, room_id FROM creator_live_states WHERE creator_id = $1 FOR UPDATE"
+    ).bind(creator.id).fetch_one(&mut *tx).await?;
+
+    let new_session = status.is_live
+        && (previous.0 != Some(true) || previous.1 != status.room_id);
+
+    if new_session {
+        let room_id = status.room_id.as_deref()
+            .ok_or_else(|| anyhow::anyhow!("LIVE transition is missing a room ID"))?;
+        let event_id = Uuid::new_v4();
+        let payload = json!({
+            "event": "tiktok.live.started",
+            "provider": "tiktok_live_public_status",
+            "creator": {
+                "id": creator.id,
+                "username": creator.username
+            },
+            "live": {
+                "id": room_id,
+                "url": format!("https://www.tiktok.com/@{}/live", creator.username),
+                "started_at": status.started_at
+            }
+        });
+        let inserted = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO live_events (id, creator_id, platform_room_id, payload)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (creator_id, platform_room_id) DO NOTHING
+             RETURNING id"
+        ).bind(event_id).bind(creator.id).bind(room_id).bind(&payload)
+            .fetch_optional(&mut *tx).await?;
+
+        if let Some(live_event_id) = inserted {
+            sqlx::query("INSERT INTO deliveries (id, event_payload) VALUES ($1, $2)")
+                .bind(live_event_id).bind(&payload).execute(&mut *tx).await?;
+        }
+    }
+
+    let interval_seconds = poll_interval.as_secs().max(10) as i64;
+    let jitter_seconds = (Uuid::new_v4().as_bytes()[0] % 6) as i64;
+    sqlx::query(
+        "UPDATE creator_live_states
+         SET is_live = $2, room_id = $3, last_checked_at = NOW(),
+             next_check_at = NOW() + (($4 + $5) * INTERVAL '1 second'),
+             lease_until = NULL, consecutive_failures = 0, last_error = NULL,
+             updated_at = NOW()
+         WHERE creator_id = $1"
+    )
+    .bind(creator.id)
+    .bind(status.is_live)
+    .bind(status.room_id)
+    .bind(interval_seconds)
+    .bind(jitter_seconds)
+    .execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn poll_one(
+    db: PgPool,
+    client: Client,
+    creator: DueCreator,
+    poll_interval: Duration,
+) {
+    match fetch_live_status(&client, &creator.username).await {
+        Ok(status) => {
+            if let Err(error) = record_success(&db, &creator, status, poll_interval).await {
+                tracing::error!(creator = %creator.username, %error, "could not persist TikTok LIVE status");
+                let _ = record_failure(&db, creator.id, &error.to_string()).await;
+            }
+        }
+        Err(error) => {
+            tracing::warn!(creator = %creator.username, %error, "TikTok LIVE status lookup failed");
+            if let Err(db_error) = record_failure(&db, creator.id, &error.to_string()).await {
+                tracing::error!(creator = %creator.username, %db_error, "could not persist TikTok LIVE lookup failure");
+            }
+        }
+    }
+}
+
+pub async fn run(db: PgPool, client: Client, poll_interval: Duration) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(5));
+    let mut tasks = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                if tasks.len() >= MAX_CONCURRENT_CHECKS { continue; }
+                match claim_due_creators(&db).await {
+                    Ok(creators) => {
+                        for creator in creators {
+                            if tasks.len() >= MAX_CONCURRENT_CHECKS { break; }
+                            let task_db = db.clone();
+                            let task_client = client.clone();
+                            tasks.spawn(async move {
+                                poll_one(task_db, task_client, creator, poll_interval).await;
+                            });
+                        }
+                    }
+                    Err(error) => tracing::error!(%error, "could not claim creators for LIVE monitoring"),
+                }
+            }
+            result = tasks.join_next(), if !tasks.is_empty() => {
+                if let Some(Err(error)) = result {
+                    tracing::error!(%error, "TikTok LIVE monitoring task failed");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_status_two_is_live_and_four_is_offline() {
+        let live = json!({"data":{"liveRoom":{"status":2,"roomId":"123","createTime":1797000000}}});
+        let offline = json!({"data":{"liveRoom":{"status":4,"roomId":"123"}}});
+        assert!(parse_status_and_room(&live).unwrap().is_live);
+        assert!(!parse_status_and_room(&offline).unwrap().is_live);
+    }
+
+    #[test]
+    fn unknown_status_is_not_treated_as_offline() {
+        let unknown = json!({"data":{"liveRoom":{"status":0,"roomId":"123"}}});
+        assert!(parse_status_and_room(&unknown).is_err());
+    }
+
+    #[test]
+    fn live_without_room_id_is_rejected() {
+        let malformed = json!({"data":{"liveRoom":{"status":2}}});
+        assert!(parse_status_and_room(&malformed).is_err());
+    }
+
+    #[test]
+    fn supports_sigi_state_live_room_shape() {
+        let value = json!({
+            "LiveRoom": {
+                "liveRoomUserInfo": {
+                    "liveRoom": {"status":2,"roomId":"456"}
+                }
+            }
+        });
+        assert_eq!(parse_status_and_room(&value).unwrap().room_id.as_deref(), Some("456"));
+    }
+}
