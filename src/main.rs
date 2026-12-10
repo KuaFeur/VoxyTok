@@ -673,6 +673,17 @@ mod tests {
         assert_eq!(duplicate_live.rows_affected(), 0, "one LIVE room must produce one event");
         sqlx::query("INSERT INTO deliveries (id,event_payload,live_event_id) VALUES ($1,$2,$3)")
             .bind(live_event_id).bind(&live_payload).bind(live_event_id).execute(&db).await.unwrap();
+        let listed_live_event: Value = sqlx::query_scalar(
+            "SELECT jsonb_build_object('event_type',COALESCE(d.event_payload->>'event',v.payload->>'event'),
+             'creator_id',COALESCE(v.creator_id,le.creator_id),'live_event_id',le.id,
+             'platform_room_id',le.platform_room_id,'detected_at',COALESCE(v.detected_at,le.detected_at,d.created_at))
+             FROM deliveries d LEFT JOIN videos v ON d.video_id=v.id
+             LEFT JOIN live_events le ON d.live_event_id=le.id WHERE d.id=$1",
+        ).bind(live_event_id).fetch_one(&db).await.unwrap();
+        assert_eq!(listed_live_event["event_type"], "tiktok.live.started");
+        assert_eq!(listed_live_event["creator_id"], creator_id.to_string());
+        assert_eq!(listed_live_event["platform_room_id"], live_room_id);
+        assert!(listed_live_event["detected_at"].is_string());
         let live_delivery = claim_delivery(&db).await.unwrap().unwrap();
         assert_eq!(live_delivery.id, live_event_id);
         assert_eq!(live_delivery.payload["event"], "tiktok.live.started");
