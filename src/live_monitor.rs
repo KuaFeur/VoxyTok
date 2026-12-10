@@ -148,7 +148,7 @@ async fn fetch_live_status(client: &Client, username: &str) -> anyhow::Result<Li
     }
 }
 
-async fn claim_due_creators(db: &PgPool) -> anyhow::Result<Vec<DueCreator>> {
+async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<DueCreator>> {
     let mut tx = db.begin().await?;
     let creators = sqlx::query_as::<_, DueCreator>(
         "WITH due AS (
@@ -168,7 +168,7 @@ async fn claim_due_creators(db: &PgPool) -> anyhow::Result<Vec<DueCreator>> {
             SET lease_until = EXCLUDED.lease_until, updated_at = NOW()
          RETURNING creator_id AS id, (SELECT username FROM creators WHERE creators.id = creator_live_states.creator_id) AS username"
     )
-    .bind(MAX_CONCURRENT_CHECKS as i64)
+    .bind(limit as i64)
     .fetch_all(&mut *tx).await?;
     tx.commit().await?;
     Ok(creators)
@@ -285,7 +285,8 @@ pub async fn run(db: PgPool, client: Client, poll_interval: Duration) {
         tokio::select! {
             _ = ticker.tick() => {
                 if tasks.len() >= MAX_CONCURRENT_CHECKS { continue; }
-                match claim_due_creators(&db).await {
+                let available_slots = MAX_CONCURRENT_CHECKS.saturating_sub(tasks.len());
+                match claim_due_creators(&db, available_slots).await {
                     Ok(creators) => {
                         for creator in creators {
                             if tasks.len() >= MAX_CONCURRENT_CHECKS { break; }
