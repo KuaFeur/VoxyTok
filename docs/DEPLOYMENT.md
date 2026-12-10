@@ -34,6 +34,7 @@ Import [the VoxyTok Egg](../deploy/pelican/egg-voxytok.json) or update the exist
 | `POSTGRES_PORT` | Keep `5432`; it is internal only and must not be publicly allocated. |
 | `PUBLIC_POLL_INTERVAL_SECONDS` | Default `300` (5 minutes); effective range 60–3600 seconds. |
 | `LIVE_POLL_INTERVAL_SECONDS` | Default `30` seconds; effective range 10–300 seconds. Independent from video polling. |
+| `LIVE_MAX_CONCURRENT_CHECKS` | Default `16`; effective range 1–64 simultaneous checks. Higher values can increase TikTok rate-limit risk. |
 | `RSSHUB_BASE_URLS` | Keep the default HTTPS fallback list unless there is a tested reason to change it. |
 
 The container's persistent application data directory is `/home/container/data` (or the value of `VOXYTOK_DATA_DIR`). By default it contains the embedded PostgreSQL cluster. If `POSTGRES_DATA_DIR` is explicitly set, PostgreSQL stores its cluster at that path instead. Persist and back up the actual PostgreSQL directory in either case; when using the override, that means persisting and backing up both application data and the separate PostgreSQL path if they are different. These paths must survive image changes, restarts and server reinstalls. Never use a reinstall action that clears either path.
