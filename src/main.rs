@@ -260,7 +260,8 @@ async fn ingest_event(
 
 async fn list_events(State(state): State<AppState>) -> Result<Json<Vec<Value>>, StatusCode> {
     let rows = sqlx::query_scalar::<_, Value>(
-        "SELECT jsonb_build_object('video_id',v.id,'creator_id',v.creator_id,
+        "SELECT jsonb_build_object('event_id',d.id,'event_type',COALESCE(d.event_payload->>'event',v.payload->>'event'),
+         'video_id',v.id,'creator_id',COALESCE(v.creator_id,(d.event_payload->'creator'->>'id')::uuid),
          'platform_video_id',v.platform_video_id,'payload',COALESCE(d.event_payload,v.payload),'published_at',v.published_at,
          'detected_at',COALESCE(v.detected_at,d.created_at),'delivery',jsonb_build_object('id',d.id,'status',d.status,
          'attempts',d.attempts,'last_error',d.last_error,'delivered_at',d.delivered_at))
