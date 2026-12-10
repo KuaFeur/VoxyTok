@@ -56,3 +56,25 @@ CREATE TABLE IF NOT EXISTS live_events (
 
 CREATE INDEX IF NOT EXISTS live_events_detected_idx
     ON live_events (detected_at DESC);
+
+ALTER TABLE deliveries
+    ADD COLUMN IF NOT EXISTS live_event_id UUID;
+
+DO $
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'deliveries_live_event_id_fkey'
+          AND conrelid = 'deliveries'::regclass
+    ) THEN
+        ALTER TABLE deliveries
+            ADD CONSTRAINT deliveries_live_event_id_fkey
+            FOREIGN KEY (live_event_id) REFERENCES live_events(id) ON DELETE CASCADE;
+    END IF;
+END
+$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS deliveries_live_event_id_unique_idx
+    ON deliveries (live_event_id)
+    WHERE live_event_id IS NOT NULL;
+
