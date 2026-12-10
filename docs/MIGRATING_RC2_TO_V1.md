@@ -10,10 +10,10 @@ For an existing PostgreSQL 15 instance:
 
 1. Stop VoxyTok and take a complete, consistent backup of the application data directory and the actual PostgreSQL data directory.
 2. Update the container image to the V1.0.0 image and preserve all volume mounts and secrets.
-3. Set the Egg variable `POSTGRES_UPGRADE_TO=19` for the first startup only.
+3. Start the V1 image. The entrypoint detects the PostgreSQL 15 cluster automatically; no Egg variable or manual upgrade switch is required.
 4. The entrypoint runs `pg_upgrade --check`, then performs a copy-mode upgrade from PostgreSQL 15 to 19. It never uses hard links.
 5. The original cluster is retained beside the new cluster as `postgres.pg15-backup` (or the matching sibling path when `POSTGRES_DATA_DIR` is customized).
-6. Verify `/readyz`, API access, logs and webhook delivery, then clear `POSTGRES_UPGRADE_TO`.
+6. Verify `/readyz`, API access, logs and webhook delivery.
 
 The migration requires free disk space for a second copy of the database. The automated path currently supports PostgreSQL 15 only; other source major versions must not be forced through this migration. Keep both the external backup and retained old cluster until the upgrade is accepted.
 
