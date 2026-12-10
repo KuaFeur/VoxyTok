@@ -138,7 +138,9 @@ async fn fetch_page_status(client: &Client, username: &str) -> anyhow::Result<Li
         anyhow::bail!("TikTok LIVE page returned HTTP {status}");
     }
     let html = response.text().await?;
-    if html.to_ascii_lowercase().contains("captcha") && !html.contains("SIGI_STATE") {
+    let lower_html = html.to_ascii_lowercase();
+    if lower_html.contains("_wafchallengeid")
+        || (lower_html.contains("captcha") && !html.contains("SIGI_STATE")) {
         anyhow::bail!("TikTok LIVE page returned an access challenge");
     }
     parse_status_and_room(&extract_embedded_state(&html)?)
