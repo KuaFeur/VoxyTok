@@ -70,12 +70,14 @@ fn parse_status_and_room(value: &Value) -> anyhow::Result<LiveStatus> {
         2 => {
             let room_id = room.get("roomId").or_else(|| room.get("id"))
                 .or_else(|| value.pointer("/data/user/roomId"))
+                .or_else(|| value.pointer("/webapp/user-detail/userInfo/user/roomId"))
                 .or_else(|| value.pointer("/LiveRoom/liveRoomUserInfo/user/roomId"))
                 .or_else(|| value.pointer("/LiveRoom/liveRoomUserInfo/liveRoom/roomId"))
                 .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_i64().map(|n| n.to_string())))
                 .filter(|value| !value.is_empty() && value != "0")
                 .ok_or_else(|| anyhow::anyhow!("TikTok reports LIVE but did not provide a room ID"))?;
-            let started_at = room.get("createTime").or_else(|| room.get("startTime"))
+            let started_at = room.get("createTime").or_else(|| room.get("create_time"))
+                .or_else(|| room.get("startTime")).or_else(|| room.get("start_time"))
                 .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
                 .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0));
             Ok(LiveStatus { is_live: true, room_id: Some(room_id), started_at })
@@ -432,10 +434,12 @@ mod tests {
             "LiveRoom": {
                 "liveRoomUserInfo": {
                     "user": {"roomId":"456"},
-                    "liveRoom": {"status":2}
+                    "liveRoom": {"status":2,"create_time":1797000000}
                 }
             }
         });
-        assert_eq!(parse_status_and_room(&value).unwrap().room_id.as_deref(), Some("456"));
+        let parsed = parse_status_and_room(&value).unwrap();
+        assert_eq!(parsed.room_id.as_deref(), Some("456"));
+        assert!(parsed.started_at.is_some());
     }
 }
