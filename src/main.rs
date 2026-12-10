@@ -425,7 +425,7 @@ async fn main() -> anyhow::Result<()> {
     let live_poll_interval_seconds = env::var("LIVE_POLL_INTERVAL_SECONDS")
         .unwrap_or_else(|_| "30".to_owned()).parse::<u64>()?.clamp(10, 300);
     let live_max_concurrent_checks = env::var("LIVE_MAX_CONCURRENT_CHECKS")
-        .unwrap_or_else(|_| "16".to_owned()).parse::<usize>()?.clamp(1, 64);
+        .unwrap_or_else(|_| "32".to_owned()).parse::<usize>()?.clamp(1, 128);
     tracing::info!(
         poll_interval_seconds = live_poll_interval_seconds,
         max_concurrent_checks = live_max_concurrent_checks,
