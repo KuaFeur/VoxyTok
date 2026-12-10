@@ -161,7 +161,7 @@ async fn fetch_live_status(client: &Client, username: &str) -> anyhow::Result<Li
     match fetch_api_status(client, username).await {
         Ok(status) => Ok(status),
         Err(api_error) => {
-            if api_error.to_string().contains("rate-limited") {
+            if shared_cooldown_seconds(&api_error.to_string()).is_some() {
                 return Err(api_error);
             }
             tracing::debug!(creator = %username, %api_error, "TikTok LIVE API lookup failed; trying the public LIVE page");
