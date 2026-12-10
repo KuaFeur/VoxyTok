@@ -9,7 +9,7 @@ VoxyTok is a self-hosted Rust service that monitors public TikTok profiles and f
 **One VoxyTok instance = one bot/application.**
 
 - Generic HTTP API and webhook; no Discord dependency.
-- PostgreSQL is the durable source of truth; Redis is not required.
+- PostgreSQL 19 is the default durable source of truth; Redis is not required. Existing PostgreSQL 15 clusters have an opt-in, copy-mode upgrade path that retains the original cluster.
 - One configured webhook destination per instance.
 - RSS/Atom is an internal acquisition mechanism only; consuming bots never need to read RSS.
 - Video and LIVE monitoring run independently and share the durable webhook outbox.
