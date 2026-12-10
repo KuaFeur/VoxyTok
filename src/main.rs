@@ -658,8 +658,8 @@ mod tests {
         ).bind(Uuid::new_v4()).bind(creator_id).bind(&live_room_id).bind(&live_payload)
             .execute(&db).await.unwrap();
         assert_eq!(duplicate_live.rows_affected(), 0, "one LIVE room must produce one event");
-        sqlx::query("INSERT INTO deliveries (id,event_payload) VALUES ($1,$2)")
-            .bind(live_event_id).bind(&live_payload).execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO deliveries (id,event_payload,live_event_id) VALUES ($1,$2,$3)")
+            .bind(live_event_id).bind(&live_payload).bind(live_event_id).execute(&db).await.unwrap();
         let live_delivery = claim_delivery(&db).await.unwrap().unwrap();
         assert_eq!(live_delivery.id, live_event_id);
         assert_eq!(live_delivery.payload["event"], "tiktok.live.started");
