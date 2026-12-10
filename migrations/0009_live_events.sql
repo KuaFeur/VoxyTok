@@ -13,9 +13,19 @@ CREATE UNIQUE INDEX IF NOT EXISTS deliveries_video_id_unique_idx
 ALTER TABLE deliveries
     ADD COLUMN IF NOT EXISTS event_payload JSONB;
 
-ALTER TABLE deliveries
-    ADD CONSTRAINT deliveries_exactly_one_payload_check
-    CHECK (num_nonnulls(video_id, event_payload) = 1);
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'deliveries_exactly_one_payload_check'
+          AND conrelid = 'deliveries'::regclass
+    ) THEN
+        ALTER TABLE deliveries
+            ADD CONSTRAINT deliveries_exactly_one_payload_check
+            CHECK (num_nonnulls(video_id, event_payload) = 1);
+    END IF;
+END
+$$;
 
 CREATE TABLE IF NOT EXISTS creator_live_states (
     creator_id UUID PRIMARY KEY REFERENCES creators(id) ON DELETE CASCADE,
