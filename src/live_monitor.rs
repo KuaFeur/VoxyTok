@@ -440,6 +440,20 @@ mod tests {
     }
 
     #[test]
+    fn extracts_embedded_sigi_state_json() {
+        let html = r#"<html><script id="SIGI_STATE" type="application/json">{"LiveRoom":{"liveRoomUserInfo":{"user":{"roomId":"987"},"liveRoom":{"status":2}}}}</script></html>"#;
+        let parsed = extract_embedded_state(html).unwrap();
+        assert_eq!(parse_status_and_room(&parsed).unwrap().room_id.as_deref(), Some("987"));
+    }
+
+    #[test]
+    fn extracts_universal_data_state_json() {
+        let html = r#"<html><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"LiveRoom":{"liveRoomUserInfo":{"user":{"roomId":"654"},"liveRoom":{"status":2}}}}</script></html>"#;
+        let parsed = extract_embedded_state(html).unwrap();
+        assert_eq!(parse_status_and_room(&parsed).unwrap().room_id.as_deref(), Some("654"));
+    }
+
+    #[test]
     fn supports_sigi_state_live_room_shape() {
         let value = json!({
             "LiveRoom": {
