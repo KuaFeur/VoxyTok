@@ -18,8 +18,8 @@ run_pg() {
 }
 
 if [[ ! -s "$PGDATA/PG_VERSION" ]]; then
-  echo "[VoxyTok] No existing PostgreSQL cluster found; no major upgrade is needed." >&2
-  exit 1
+  echo "[VoxyTok] No existing PostgreSQL cluster found; the entrypoint will initialize PostgreSQL 19."
+  exit 0
 fi
 OLD_MAJOR="$(cat "$PGDATA/PG_VERSION")"
 if [[ "$OLD_MAJOR" == "19" ]]; then
@@ -41,10 +41,11 @@ if [[ -e "$NEW_DATA" || -e "$BACKUP_DATA" ]]; then
   exit 1
 fi
 
-mkdir -p "$NEW_DATA" "$SOCKET_DIR"
-chmod 0700 "$NEW_DATA" "$SOCKET_DIR"
+WORK_DIR="$DATA_DIR/pg-upgrade-work"
+mkdir -p "$NEW_DATA" "$SOCKET_DIR" "$WORK_DIR"
+chmod 0700 "$NEW_DATA" "$SOCKET_DIR" "$WORK_DIR"
 if [[ "$(id -u)" -eq 0 ]]; then
-  chown -R postgres:postgres "$PGDATA" "$NEW_DATA" "$SOCKET_DIR"
+  chown -R postgres:postgres "$PGDATA" "$NEW_DATA" "$SOCKET_DIR" "$WORK_DIR"
 elif [[ ! -w "$PGDATA" || ! -w "$NEW_DATA" ]]; then
   echo "[VoxyTok] Container UID $(id -u) cannot write the PostgreSQL data directories." >&2
   exit 1
@@ -65,6 +66,7 @@ UPGRADE_ARGS=(
   --retain
 )
 
+cd "$WORK_DIR"
 echo "[VoxyTok] Checking PostgreSQL 15 -> 19 compatibility (no data changes)..."
 run_pg "$NEW_BIN/pg_upgrade" "${UPGRADE_ARGS[@]}" --check
 
