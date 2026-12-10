@@ -142,6 +142,9 @@ async fn fetch_live_status(client: &Client, username: &str) -> anyhow::Result<Li
     match fetch_api_status(client, username).await {
         Ok(status) => Ok(status),
         Err(api_error) => {
+            if api_error.to_string().contains("rate-limited") || api_error.to_string().contains("denied access") {
+                return Err(api_error);
+            }
             tracing::debug!(creator = %username, %api_error, "TikTok LIVE API lookup failed; trying the public LIVE page");
             fetch_page_status(client, username).await
                 .map_err(|page_error| anyhow::anyhow!("LIVE API failed ({api_error}); public page fallback failed ({page_error})"))
@@ -190,7 +193,7 @@ fn shared_cooldown_seconds(message: &str) -> Option<i64> {
             .and_then(|value| value.parse::<i64>().ok());
         return Some(retry_after.unwrap_or(900).clamp(60, 86_400));
     }
-    if message.contains("access-restricted") || message.contains("access challenge") {
+    if message.contains("access-restricted") || message.contains("access challenge") || message.contains("denied access") {
         return Some(1800);
     }
     None
