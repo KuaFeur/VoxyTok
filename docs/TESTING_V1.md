@@ -16,7 +16,7 @@ This checklist is intended for the first real-world validation of a fresh, non-p
 
 For a fresh deployment, confirm the startup log reports `Using embedded PostgreSQL 19`. The first run must initialize a new PostgreSQL 19 cluster.
 
-For an existing PostgreSQL 15 deployment, do not switch versions without a complete, stopped-cluster backup. Set `POSTGRES_UPGRADE_TO=19` for one startup; verify the logs show a successful `pg_upgrade` check and copy-mode migration, and that the original cluster is retained as `postgres.pg15-backup` (or the matching sibling path when `POSTGRES_DATA_DIR` is customized). Clear the setting after the service is healthy. The migration needs free disk space for a second copy and is currently supported only from PostgreSQL 15.
+For an existing PostgreSQL 15 deployment, do not switch versions without a complete, stopped-cluster backup. The V1 entrypoint detects PostgreSQL 15 automatically and runs `pg_upgrade --check` followed by a copy-mode migration; no Egg variable or manual upgrade switch is required. Verify the logs show a successful migration and that the original cluster is retained as `postgres.pg15-backup` (or the matching sibling path when `POSTGRES_DATA_DIR` is customized). The migration needs free disk space for a second copy and is currently supported only from PostgreSQL 15.
 
 Start the server and wait for readiness:
 
