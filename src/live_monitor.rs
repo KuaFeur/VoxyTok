@@ -272,8 +272,8 @@ async fn record_success(
             .fetch_optional(&mut *tx).await?;
 
         if let Some(live_event_id) = inserted {
-            sqlx::query("INSERT INTO deliveries (id, event_payload) VALUES ($1, $2)")
-                .bind(live_event_id).bind(&payload).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO deliveries (id, event_payload, live_event_id) VALUES ($1, $2, $3)")
+                .bind(live_event_id).bind(&payload).bind(live_event_id).execute(&mut *tx).await?;
         }
     }
 
