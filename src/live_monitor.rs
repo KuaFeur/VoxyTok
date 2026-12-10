@@ -129,11 +129,11 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
         anyhow::bail!("TikTok LIVE status endpoint returned HTTP {status}");
     }
     let body: Value = response.json().await?;
-    if let Some(code) = body.get("statusCode").and_then(json_status) {
-        if code != 0 {
-            let message = body.get("message").and_then(Value::as_str).unwrap_or("unknown upstream error");
-            anyhow::bail!("TikTok LIVE status endpoint returned statusCode {code}: {message}");
-        }
+    if let Some(code) = body.get("statusCode").and_then(json_status)
+        && code != 0
+    {
+        let message = body.get("message").and_then(Value::as_str).unwrap_or("unknown upstream error");
+        anyhow::bail!("TikTok LIVE status endpoint returned statusCode {code}: {message}");
     }
     parse_status_and_room(&body)
 }
