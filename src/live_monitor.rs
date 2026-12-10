@@ -125,7 +125,8 @@ async fn fetch_api_status(client: &Client, username: &str) -> anyhow::Result<Liv
     let body: Value = response.json().await?;
     if let Some(code) = body.get("statusCode").and_then(json_status) {
         if code != 0 {
-            anyhow::bail!("TikTok LIVE status endpoint returned statusCode {code}");
+            let message = body.get("message").and_then(Value::as_str).unwrap_or("unknown upstream error");
+            anyhow::bail!("TikTok LIVE status endpoint returned statusCode {code}: {message}");
         }
     }
     parse_status_and_room(&body)
@@ -205,7 +206,11 @@ async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<Due
 }
 
 fn shared_cooldown_seconds(message: &str) -> Option<i64> {
-    if message.contains("rate-limited") {
+    let normalized = message.to_ascii_lowercase();
+    if normalized.contains("rate-limited")
+        || normalized.contains("rate limit")
+        || normalized.contains("too many requests")
+    {
         let retry_after = message.split("Retry-After: ").nth(1)
             .and_then(|value| value.split(')').next())
             .and_then(|value| value.parse::<i64>().ok().or_else(|| {
@@ -214,7 +219,11 @@ fn shared_cooldown_seconds(message: &str) -> Option<i64> {
             }));
         return Some(retry_after.unwrap_or(900).clamp(60, 86_400));
     }
-    if message.contains("access-restricted") || message.contains("access challenge") {
+    if normalized.contains("access-restricted")
+        || normalized.contains("access challenge")
+        || normalized.contains("captcha")
+        || normalized.contains("_wafchallengeid")
+    {
         return Some(1800);
     }
     None
@@ -425,6 +434,8 @@ mod tests {
         assert_eq!(shared_cooldown_seconds("TikTok returned rate-limited (Retry-After: 240)"), Some(240));
         assert_eq!(shared_cooldown_seconds("TikTok returned rate-limited (Retry-After: unknown)"), Some(900));
         assert_eq!(shared_cooldown_seconds("TikTok LIVE page returned an access challenge"), Some(1800));
+        assert_eq!(shared_cooldown_seconds("TikTok returned TOO MANY REQUESTS"), Some(900));
+        assert_eq!(shared_cooldown_seconds("TikTok returned statusCode -1: rate limit exceeded"), Some(900));
         assert_eq!(shared_cooldown_seconds("temporary network timeout"), None);
     }
 
