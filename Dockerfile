@@ -15,7 +15,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
     POSTGRES_USER=voxytok
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends postgresql postgresql-client gosu ca-certificates bash curl \
+    && apt-get install -y --no-install-recommends postgresql-common ca-certificates curl gnupg gosu bash \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl --fail --silent --show-error https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+    && printf 'Types: deb\\nURIs: https://apt.postgresql.org/pub/repos/apt\\nSuites: bookworm-pgdg\\nArchitectures: %s\\nComponents: main\\nSigned-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc\\n' "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/pgdg.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-19 postgresql-client-19 \
     && rm -rf /var/lib/apt/lists/* \
     && (getent group postgres >/dev/null || groupadd --system postgres) \
     && (getent passwd postgres >/dev/null || useradd --system --gid postgres --home-dir /var/lib/postgresql --shell /bin/bash postgres) \
