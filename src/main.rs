@@ -443,6 +443,7 @@ async fn main() -> anyhow::Result<()> {
             .build()?,
         Duration::from_secs(live_poll_interval_seconds),
         live_max_concurrent_checks,
+        Url::parse("https://www.tiktok.com")?,
     ));
 
     let protected=Router::new()
