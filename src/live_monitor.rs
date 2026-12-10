@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use reqwest::{header, Client, StatusCode};
+use reqwest::{header, Client, StatusCode, Url};
 use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
 use std::time::{Duration, Instant};
@@ -104,11 +104,13 @@ fn extract_embedded_state(html: &str) -> anyhow::Result<Value> {
     anyhow::bail!("TikTok LIVE page does not expose a parseable embedded state")
 }
 
-async fn fetch_api_status(client: &Client, username: &str) -> anyhow::Result<LiveStatus> {
-    let response = client.get("https://www.tiktok.com/api-live/user/room/")
+async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
+    let endpoint = base_url.join("/api-live/user/room/")?;
+    let referer = base_url.join(&format!("/@{username}/live"))?;
+    let response = client.get(endpoint)
         .query(&[("uniqueId", username), ("sourceType", "54")])
         .header(header::ACCEPT, "application/json, text/plain, */*")
-        .header(header::REFERER, format!("https://www.tiktok.com/@{username}/live"))
+        .header(header::REFERER, referer.as_str())
         .send().await?;
     let status = response.status();
     if status == StatusCode::TOO_MANY_REQUESTS {
@@ -132,8 +134,9 @@ async fn fetch_api_status(client: &Client, username: &str) -> anyhow::Result<Liv
     parse_status_and_room(&body)
 }
 
-async fn fetch_page_status(client: &Client, username: &str) -> anyhow::Result<LiveStatus> {
-    let response = client.get(format!("https://www.tiktok.com/@{username}/live"))
+async fn fetch_page_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
+    let page_url = base_url.join(&format!("/@{username}/live"))?;
+    let response = client.get(page_url)
         .header(header::ACCEPT, "text/html,application/xhtml+xml")
         .send().await?;
     let status = response.status();
@@ -157,15 +160,15 @@ async fn fetch_page_status(client: &Client, username: &str) -> anyhow::Result<Li
     parse_status_and_room(&extract_embedded_state(&html)?)
 }
 
-async fn fetch_live_status(client: &Client, username: &str) -> anyhow::Result<LiveStatus> {
-    match fetch_api_status(client, username).await {
+async fn fetch_live_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
+    match fetch_api_status(client, username, base_url).await {
         Ok(status) => Ok(status),
         Err(api_error) => {
             if shared_cooldown_seconds(&api_error.to_string()).is_some() {
                 return Err(api_error);
             }
             tracing::debug!(creator = %username, %api_error, "TikTok LIVE API lookup failed; trying the public LIVE page");
-            fetch_page_status(client, username).await
+            fetch_page_status(client, username, base_url).await
                 .map_err(|page_error| anyhow::anyhow!("LIVE API failed ({api_error}); public page fallback failed ({page_error})"))
         }
     }
@@ -341,9 +344,10 @@ async fn poll_one(
     client: Client,
     creator: DueCreator,
     poll_interval: Duration,
+    base_url: Url,
 ) {
     let check_started = Instant::now();
-    match fetch_live_status(&client, &creator.username).await {
+    match fetch_live_status(&client, &creator.username, &base_url).await {
         Ok(status) => {
             let lookup_latency_ms = check_started.elapsed().as_millis() as u64;
             tracing::debug!(
@@ -377,6 +381,7 @@ async fn fill_available_slots(
     client: &Client,
     poll_interval: Duration,
     concurrency: usize,
+    base_url: &Url,
     tasks: &mut tokio::task::JoinSet<()>,
 ) {
     let available_slots = concurrency.saturating_sub(tasks.len());
@@ -391,8 +396,9 @@ async fn fill_available_slots(
                 }
                 let task_db = db.clone();
                 let task_client = client.clone();
+                let task_base_url = base_url.clone();
                 tasks.spawn(async move {
-                    poll_one(task_db, task_client, creator, poll_interval).await;
+                    poll_one(task_db, task_client, creator, poll_interval, task_base_url).await;
                 });
             }
         }
@@ -400,14 +406,14 @@ async fn fill_available_slots(
     }
 }
 
-pub async fn run(db: PgPool, client: Client, poll_interval: Duration, max_concurrent_checks: usize) {
+pub async fn run(db: PgPool, client: Client, poll_interval: Duration, max_concurrent_checks: usize, base_url: Url) {
     let concurrency = max_concurrent_checks.clamp(1, 128);
     let mut ticker = tokio::time::interval(Duration::from_secs(5));
     let mut tasks = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             _ = ticker.tick() => {
-                fill_available_slots(&db, &client, poll_interval, concurrency, &mut tasks).await;
+                fill_available_slots(&db, &client, poll_interval, concurrency, &base_url, &mut tasks).await;
             }
             result = tasks.join_next(), if !tasks.is_empty() => {
                 if let Some(Err(error)) = result {
