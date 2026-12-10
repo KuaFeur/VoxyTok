@@ -5,7 +5,6 @@ use sqlx::{FromRow, PgPool};
 use std::{time::Duration};
 use uuid::Uuid;
 
-const LIVE_SOURCE_HOST: &str = "tiktok.com";
 const MAX_CONCURRENT_CHECKS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
