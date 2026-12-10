@@ -127,16 +127,18 @@ Do not treat the initial baseline as a new-video notification. TikTok's public e
 
 Use a public test creator account that you control and can start a LIVE on.
 
-1. Set `LIVE_POLL_INTERVAL_SECONDS=30` (or use the Egg default).
-2. Add the creator through the normal `POST /api/v1/creators` flow. No additional LIVE subscription or bot-side setting is required.
-3. Start a TikTok LIVE and record the actual start time.
-4. Confirm exactly one `tiktok.live.started` webhook is received with the expected creator username, room ID and public LIVE URL.
-5. Keep the same LIVE running through several status checks. Confirm no duplicate start notification is sent for that room ID.
-6. Restart VoxyTok while that same LIVE is still active. Confirm the persisted room state prevents a second notification.
-7. End the test LIVE and start a new session later. Confirm the new room ID produces one new start notification. VoxyTok does not send an event when the previous LIVE ends.
-8. Record the LIVE start time, detection time, webhook receipt time and observed latency. Repeat with multiple creators and over a sustained test window.
-9. During a controlled test, inspect logs and verify that an upstream rate limit/access challenge pauses TikTok LIVE checks through a shared host cooldown rather than triggering a burst of fallback requests.
-10. Run a synthetic scheduler/load test with 100, 500 and 1,000 monitored creators. Record completed checks per second, oldest due-creator queue age, P50/P95 check-start delay, request failures and 429 frequency. Do not use production TikTok endpoints for an artificial high-volume load test.
+1. Set `LIVE_POLL_INTERVAL_SECONDS=30` and `LIVE_MAX_CONCURRENT_CHECKS=32` (or use the Egg defaults).
+2. Start a TikTok LIVE on the test account, then add that creator through the normal `POST /api/v1/creators` flow. No additional LIVE subscription or bot-side setting is required.
+3. Confirm the first successful LIVE check records the active room silently and sends no start notification.
+4. End that LIVE; confirm no webhook is emitted for the end.
+5. Start a new TikTok LIVE and record the actual start time.
+6. Confirm exactly one `tiktok.live.started` webhook is received with the expected creator username, room ID and public LIVE URL.
+7. Keep the same LIVE running through several status checks. Confirm no duplicate start notification is sent for that room ID.
+8. Restart VoxyTok while that same LIVE is still active. Confirm the persisted room state prevents a second notification.
+9. End the test LIVE and start a later session. Confirm the new room ID produces one new start notification. VoxyTok does not send an event when the previous LIVE ends.
+10. Record the LIVE start time, detection time, webhook receipt time and observed latency. Repeat with multiple creators and over a sustained test window.
+11. During a controlled test, inspect logs and verify that an upstream rate limit/access challenge pauses TikTok LIVE checks through a shared host cooldown rather than triggering a burst of fallback requests.
+12. Run a synthetic scheduler/load test with 100, 500 and 1,000 monitored creators. Record completed checks per second, oldest due-creator queue age, P50/P95 check-start delay, request failures and 429 frequency. Do not use production TikTok endpoints for an artificial high-volume load test.
 
 A LIVE that starts and ends entirely between polling checks may be missed. Do not claim real-time guarantees from the configured interval alone.
 
@@ -163,6 +165,7 @@ Never test restore by overwriting the production data directory.
 - [ ] Webhook retry succeeds after a temporary receiver failure.
 - [ ] Real public TikTok profile baseline succeeds.
 - [ ] A later real publication reaches the webhook.
+- [ ] A creator already live on first registration is recorded silently, without a false start notification.
 - [ ] A real LIVE start reaches the webhook as `tiktok.live.started`.
 - [ ] The same LIVE room produces no duplicate notification after repeated checks or service restart.
 - [ ] A later LIVE session produces one new start notification.
