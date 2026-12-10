@@ -47,6 +47,14 @@ elif [[ ! -w "$PGDATA" ]]; then
   exit 1
 fi
 
+if [[ -n "${POSTGRES_UPGRADE_TO:-}" ]]; then
+  if [[ "$POSTGRES_UPGRADE_TO" != "19" ]]; then
+    echo "[VoxyTok] POSTGRES_UPGRADE_TO only accepts 19." >&2
+    exit 1
+  fi
+  /usr/local/bin/voxytok-upgrade-postgres-15-to-19 "$PGDATA" "$DATA_DIR"
+fi
+
 if [[ ! -s "$PGDATA/PG_VERSION" ]]; then
   echo "[VoxyTok] Initializing embedded PostgreSQL..."
   run_pg "$PG_BIN/initdb" -D "$PGDATA" --username=postgres --encoding=UTF8 --auth-local=trust --auth-host=trust
