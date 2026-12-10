@@ -20,7 +20,7 @@ RUN apt-get update \
     && curl --fail --silent --show-error https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
     && printf '%s\n' 'Types: deb' 'URIs: https://apt.postgresql.org/pub/repos/apt' 'Suites: bookworm-pgdg' "Architectures: $(dpkg --print-architecture)" 'Components: main' 'Signed-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc' > /etc/apt/sources.list.d/pgdg.sources \
     && apt-get update \
-    && apt-get install -y --no-install-recommends postgresql-19 postgresql-client-19 \
+    && apt-get install -y --no-install-recommends postgresql-15 postgresql-client-15 postgresql-19 postgresql-client-19 \
     && rm -rf /var/lib/apt/lists/* \
     && (getent group postgres >/dev/null || groupadd --system postgres) \
     && (getent passwd postgres >/dev/null || useradd --system --gid postgres --home-dir /var/lib/postgresql --shell /bin/bash postgres) \
