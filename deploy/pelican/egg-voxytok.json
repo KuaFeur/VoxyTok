@@ -140,12 +140,12 @@
     },
     {
       "name": "LIVE concurrent checks",
-      "description": "Maximum number of simultaneous public TikTok LIVE status lookups. Default 16; allowed range 1-64. Higher values can increase rate-limit risk.",
+      "description": "Maximum number of simultaneous public TikTok LIVE status lookups. Default 32; allowed range 1-128. Higher values can increase rate-limit risk.",
       "env_variable": "LIVE_MAX_CONCURRENT_CHECKS",
-      "default_value": "16",
+      "default_value": "32",
       "user_viewable": false,
       "user_editable": true,
-      "rules": "required|integer|between:1,64",
+      "rules": "required|integer|between:1,128",
       "field_type": "text"
     },
     {
