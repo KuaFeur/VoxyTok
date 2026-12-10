@@ -132,3 +132,8 @@ LIVE status monitoring is independent from video polling. The default LIVE polli
 The monitor uses TikTok's public LIVE status endpoint and falls back to the public LIVE page when the API lookup fails for a retryable/non-rate-limit reason. TikTok rate limits and access challenges trigger a shared host cooldown; unknown or malformed statuses are never interpreted as offline.
 
 The status endpoints are unofficial public web surfaces and can change. TikTok does not provide a public, universal webhook for arbitrary creators starting a LIVE, so missed or delayed detection remains possible during upstream outages or between polling checks.
+
+
+### Rollback using the retained PostgreSQL 15 cluster
+
+After the migration, the original PostgreSQL 15 data directory is kept as a sibling `*.pg15-backup`. If V1.0.0 must be rolled back, stop the server, preserve the PostgreSQL 19 directory for diagnosis, move it aside, rename the retained PostgreSQL 15 backup to the original `PGDATA` path, restore the previous RC2 image digest, and leave `POSTGRES_UPGRADE_TO` empty. This restores the exact pre-upgrade database state and loses database changes made after the migration; reconcile them from the preserved PostgreSQL 19 copy before finalizing rollback. The backup path is a sibling of the configured `POSTGRES_DATA_DIR`.
