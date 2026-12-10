@@ -71,7 +71,7 @@ The main-branch workflow publishes `:latest` only after Rust checks, the contain
 3. Start adding creators with `POST /api/v1/creators` and a username.
 4. Receive `tiktok.video.published` and `tiktok.live.started` events at the configured webhook.
 
-TikTok OAuth has been removed completely: no developer credentials, account linking, callback routes or stored OAuth tokens. Monitoring uses public-profile acquisition only.
+TikTok OAuth has been removed completely: no developer credentials, account linking, callback routes or stored OAuth tokens. Video monitoring uses public-profile acquisition; LIVE starts use a separate public LIVE-status monitor.
 
 ## API overview
 
