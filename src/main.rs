@@ -664,6 +664,10 @@ mod tests {
         assert_eq!(live_delivery.id, live_event_id);
         assert_eq!(live_delivery.payload["event"], "tiktok.live.started");
         sqlx::query("DELETE FROM creators WHERE id=$1").bind(creator_id).execute(&db).await.unwrap();
+        let orphaned_live_deliveries: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM deliveries WHERE live_event_id=$1",
+        ).bind(live_event_id).fetch_one(&db).await.unwrap();
+        assert_eq!(orphaned_live_deliveries, 0, "deleting a creator must cancel its pending LIVE delivery");
         db.close().await;
     }
 
