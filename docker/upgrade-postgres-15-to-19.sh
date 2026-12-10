@@ -96,6 +96,7 @@ UPGRADE_ARGS=(
   --old-port=50432
   --new-port=50433
   --socketdir="$SOCKET_DIR"
+  --copy
   --retain
 )
 
