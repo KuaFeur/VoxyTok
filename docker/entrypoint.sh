@@ -47,13 +47,9 @@ elif [[ ! -w "$PGDATA" ]]; then
   exit 1
 fi
 
-if [[ -n "${POSTGRES_UPGRADE_TO:-}" ]]; then
-  if [[ "$POSTGRES_UPGRADE_TO" != "19" ]]; then
-    echo "[VoxyTok] POSTGRES_UPGRADE_TO only accepts 19." >&2
-    exit 1
-  fi
-  /usr/local/bin/voxytok-upgrade-postgres-15-to-19 "$PGDATA" "$DATA_DIR"
-fi
+# Detect an existing cluster and migrate PostgreSQL 15 -> 19 automatically.
+# Fresh installs and clusters already on 19 are no-ops; unsupported majors fail closed.
+/usr/local/bin/voxytok-upgrade-postgres-15-to-19 "$PGDATA" "$DATA_DIR"
 
 if [[ ! -s "$PGDATA/PG_VERSION" ]]; then
   echo "[VoxyTok] Initializing embedded PostgreSQL..."
@@ -65,7 +61,7 @@ PG_MAJOR="${PG_MAJOR##*/}"
 DATA_MAJOR="$(cat "$PGDATA/PG_VERSION")"
 if [[ "$DATA_MAJOR" != "$PG_MAJOR" ]]; then
   echo "[VoxyTok] PostgreSQL major-version mismatch: data directory is PostgreSQL $DATA_MAJOR, runtime is PostgreSQL $PG_MAJOR." >&2
-  echo "[VoxyTok] Stop here. For a PostgreSQL 15 cluster, back it up and restart once with POSTGRES_UPGRADE_TO=19 to run the bundled pg_upgrade migration. Other source versions require a separately planned migration. The existing data has not been modified." >&2
+  echo "[VoxyTok] Stop here. For a PostgreSQL 15 cluster, the bundled pg_upgrade copy migration runs automatically. Other source versions require a separately planned migration. The existing data has not been modified." >&2
   exit 1
 fi
 echo "[VoxyTok] Using embedded PostgreSQL $PG_MAJOR."
