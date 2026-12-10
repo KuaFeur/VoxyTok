@@ -381,7 +381,8 @@ mod tests {
         let value = json!({
             "LiveRoom": {
                 "liveRoomUserInfo": {
-                    "liveRoom": {"status":2,"roomId":"456"}
+                    "user": {"roomId":"456"},
+                    "liveRoom": {"status":2}
                 }
             }
         });
