@@ -136,6 +136,7 @@ Use a public test creator account that you control and can start a LIVE on.
 7. End the test LIVE and start a new session later. Confirm the new room ID produces one new start notification. VoxyTok does not send an event when the previous LIVE ends.
 8. Record the LIVE start time, detection time, webhook receipt time and observed latency. Repeat with multiple creators and over a sustained test window.
 9. During a controlled test, inspect logs and verify that an upstream rate limit/access challenge pauses TikTok LIVE checks through a shared host cooldown rather than triggering a burst of fallback requests.
+10. Run a synthetic scheduler/load test with 100, 500 and 1,000 monitored creators. Record completed checks per second, oldest due-creator queue age, P50/P95 check-start delay, request failures and 429 frequency. Do not use production TikTok endpoints for an artificial high-volume load test.
 
 A LIVE that starts and ends entirely between polling checks may be missed. Do not claim real-time guarantees from the configured interval alone.
 
@@ -166,6 +167,8 @@ Never test restore by overwriting the production data directory.
 - [ ] The same LIVE room produces no duplicate notification after repeated checks or service restart.
 - [ ] A later LIVE session produces one new start notification.
 - [ ] LIVE detection latency is measured across multiple test sessions.
+- [ ] Scheduler throughput and queue delay are measured at 100, 500 and 1,000 creators.
+- [ ] Rate-limit cooldown prevents a burst of retries across all creators.
 - [ ] Restart preserves creators and delivery history.
 - [ ] Backup restore succeeds on a separate disposable instance.
 
