@@ -151,7 +151,7 @@ async fn fetch_live_status(client: &Client, username: &str) -> anyhow::Result<Li
 async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<DueCreator>> {
     let mut tx = db.begin().await?;
     let creators = sqlx::query_as::<_, DueCreator>(
-        "WITH due AS (
+        "WITH due AS MATERIALIZED (
             SELECT c.id, c.username
             FROM creators c
             LEFT JOIN creator_live_states s ON s.creator_id = c.id
@@ -161,12 +161,16 @@ async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<Due
             ORDER BY COALESCE(s.next_check_at, NOW()), c.created_at
             FOR UPDATE OF c SKIP LOCKED
             LIMIT $1
+         ),
+         claimed AS (
+            INSERT INTO creator_live_states (creator_id, next_check_at, lease_until)
+            SELECT id, NOW(), NOW() + INTERVAL '90 seconds' FROM due
+            ON CONFLICT (creator_id) DO UPDATE
+                SET lease_until = EXCLUDED.lease_until, updated_at = NOW()
+            RETURNING creator_id
          )
-         INSERT INTO creator_live_states (creator_id, next_check_at, lease_until)
-         SELECT id, NOW(), NOW() + INTERVAL '90 seconds' FROM due
-         ON CONFLICT (creator_id) DO UPDATE
-            SET lease_until = EXCLUDED.lease_until, updated_at = NOW()
-         RETURNING creator_id AS id, (SELECT username FROM creators WHERE creators.id = creator_live_states.creator_id) AS username"
+         SELECT due.id, due.username FROM due
+         JOIN claimed ON claimed.creator_id = due.id"
     )
     .bind(limit as i64)
     .fetch_all(&mut *tx).await?;
