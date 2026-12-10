@@ -326,8 +326,6 @@ async fn record_success(
     .execute(&mut *tx).await?;
     tx.commit().await?;
     if new_session {
-        let detection_latency_ms = live_started_at
-            .map(|started_at| (Utc::now() - started_at).num_milliseconds().max(0));
         tracing::info!(
             creator = %creator.username,
             room_id = detected_room_id.as_deref().unwrap_or("unknown"),
