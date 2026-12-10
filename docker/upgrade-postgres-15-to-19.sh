@@ -8,6 +8,7 @@ NEW_BIN="/usr/lib/postgresql/19/bin"
 NEW_DATA="${PGDATA}.pg19-upgrade"
 BACKUP_DATA="${PGDATA}.pg15-backup"
 SOCKET_DIR="$DATA_DIR/pg-upgrade-sockets"
+WORK_DIR="$DATA_DIR/pg-upgrade-work"
 
 run_pg() {
   if [[ "$(id -u)" -eq 0 ]]; then
@@ -16,6 +17,15 @@ run_pg() {
     "$@"
   fi
 }
+
+OLD_SERVER_RUNNING=0
+stop_old_server() {
+  if [[ "$OLD_SERVER_RUNNING" == "1" ]]; then
+    run_pg "$OLD_BIN/pg_ctl" -D "$PGDATA" -m fast -w stop || true
+    OLD_SERVER_RUNNING=0
+  fi
+}
+trap stop_old_server EXIT
 
 if [[ ! -s "$PGDATA/PG_VERSION" ]]; then
   echo "[VoxyTok] No existing PostgreSQL cluster found; the entrypoint will initialize PostgreSQL 19."
@@ -30,7 +40,7 @@ if [[ "$OLD_MAJOR" != "15" ]]; then
   echo "[VoxyTok] Automatic upgrade supports PostgreSQL 15 -> 19 only; found PostgreSQL $OLD_MAJOR." >&2
   exit 1
 fi
-for binary in "$OLD_BIN/pg_ctl" "$OLD_BIN/pg_upgrade" "$NEW_BIN/initdb" "$NEW_BIN/pg_upgrade"; do
+for binary in "$OLD_BIN/pg_ctl" "$OLD_BIN/pg_upgrade" "$OLD_BIN/pg_controldata" "$OLD_BIN/psql" "$NEW_BIN/initdb" "$NEW_BIN/pg_upgrade"; do
   if [[ ! -x "$binary" ]]; then
     echo "[VoxyTok] Required PostgreSQL upgrade binary is missing: $binary" >&2
     exit 1
@@ -41,7 +51,6 @@ if [[ -e "$NEW_DATA" || -e "$BACKUP_DATA" ]]; then
   exit 1
 fi
 
-WORK_DIR="$DATA_DIR/pg-upgrade-work"
 mkdir -p "$NEW_DATA" "$SOCKET_DIR" "$WORK_DIR"
 chmod 0700 "$NEW_DATA" "$SOCKET_DIR" "$WORK_DIR"
 if [[ "$(id -u)" -eq 0 ]]; then
@@ -52,10 +61,8 @@ elif [[ ! -w "$PGDATA" || ! -w "$NEW_DATA" ]]; then
 fi
 
 OLD_CONTROL="$(run_pg "$OLD_BIN/pg_controldata" "$PGDATA")"
-CHECKSUM_VERSION="$(printf '%s\n' "$OLD_CONTROL" | awk -F': *' '/^Data page checksum version:/ {print $2}')"
-LC_COLLATE="$(printf '%s\n' "$OLD_CONTROL" | awk -F': *' '/^LC_COLLATE:/ {print $2}')"
-LC_CTYPE="$(printf '%s\n' "$OLD_CONTROL" | awk -F': *' '/^LC_CTYPE:/ {print $2}')"
-if [[ ! "$CHECKSUM_VERSION" =~ ^[0-9]+$ || -z "$LC_COLLATE" || -z "$LC_CTYPE" ]]; then
+CHECKSUM_VERSION="$(printf '%s' "$OLD_CONTROL" | awk -F': *' '/^Data page checksum version:/ {print $2}')"
+if [[ ! "$CHECKSUM_VERSION" =~ ^[0-9]+$ ]]; then
   echo "[VoxyTok] Could not determine the old cluster's data-checksum setting; refusing to guess." >&2
   exit 1
 fi
@@ -65,8 +72,20 @@ else
   CHECKSUM_ARGS=(--data-checksums)
 fi
 
-echo "[VoxyTok] Preparing PostgreSQL 19 cluster (preserving data checksum setting: $CHECKSUM_VERSION)..."
-run_pg "$NEW_BIN/initdb" -D "$NEW_DATA" --username=postgres --encoding=UTF8 --lc-collate="$LC_COLLATE" --lc-ctype="$LC_CTYPE" --auth-local=trust --auth-host=trust "${CHECKSUM_ARGS[@]}"
+# Locale and encoding are stored in the database catalogs, not pg_control.
+# Start the old cluster locally to read template1, then stop it before pg_upgrade.
+run_pg "$OLD_BIN/pg_ctl" -D "$PGDATA" -o "-c listen_addresses=127.0.0.1 -c unix_socket_directories=$SOCKET_DIR -c port=50432" -w start
+OLD_SERVER_RUNNING=1
+OLD_LOCALE_SETTINGS="$(run_pg "$OLD_BIN/psql" -XAt -F '|' -h "$SOCKET_DIR" -p 50432 -U postgres -d template1 -c "SELECT datcollate, datctype, pg_encoding_to_char(encoding) FROM pg_database WHERE datname='template1'")"
+IFS='|' read -r LC_COLLATE LC_CTYPE DB_ENCODING <<< "$OLD_LOCALE_SETTINGS"
+if [[ -z "$LC_COLLATE" || -z "$LC_CTYPE" || -z "$DB_ENCODING" ]]; then
+  echo "[VoxyTok] Could not determine the old cluster's locale/encoding; refusing to guess." >&2
+  exit 1
+fi
+stop_old_server
+
+echo "[VoxyTok] Preparing PostgreSQL 19 cluster (checksum version: $CHECKSUM_VERSION; locale: $LC_COLLATE/$LC_CTYPE; encoding: $DB_ENCODING)..."
+run_pg "$NEW_BIN/initdb" -D "$NEW_DATA" --username=postgres --encoding="$DB_ENCODING" --locale-provider=libc --lc-collate="$LC_COLLATE" --lc-ctype="$LC_CTYPE" --auth-local=trust --auth-host=trust "${CHECKSUM_ARGS[@]}"
 
 UPGRADE_ARGS=(
   --old-bindir="$OLD_BIN"
