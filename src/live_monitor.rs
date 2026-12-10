@@ -159,6 +159,10 @@ async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<Due
             WHERE c.enabled = TRUE
               AND COALESCE(s.next_check_at, NOW()) <= NOW()
               AND (s.lease_until IS NULL OR s.lease_until < NOW())
+              AND NOT EXISTS (
+                  SELECT 1 FROM source_host_states h
+                  WHERE h.host_key = 'tiktok.com' AND h.next_attempt_at > NOW()
+              )
             ORDER BY COALESCE(s.next_check_at, NOW()), c.created_at
             FOR UPDATE OF c SKIP LOCKED
             LIMIT $1
@@ -179,7 +183,21 @@ async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<Due
     Ok(creators)
 }
 
+fn shared_cooldown_seconds(message: &str) -> Option<i64> {
+    if message.contains("rate-limited") {
+        let retry_after = message.split("Retry-After: ").nth(1)
+            .and_then(|value| value.split(')').next())
+            .and_then(|value| value.parse::<i64>().ok());
+        return Some(retry_after.unwrap_or(900).clamp(60, 86_400));
+    }
+    if message.contains("access-restricted") || message.contains("access challenge") {
+        return Some(1800);
+    }
+    None
+}
+
 async fn record_failure(db: &PgPool, creator_id: Uuid, message: &str) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
     sqlx::query(
         "UPDATE creator_live_states
          SET consecutive_failures = consecutive_failures + 1,
@@ -192,7 +210,22 @@ async fn record_failure(db: &PgPool, creator_id: Uuid, message: &str) -> anyhow:
     )
     .bind(creator_id)
     .bind(message.chars().take(1000).collect::<String>())
-    .execute(db).await?;
+    .execute(&mut *tx).await?;
+
+    if let Some(cooldown_seconds) = shared_cooldown_seconds(message) {
+        sqlx::query(
+            "INSERT INTO source_host_states (host_key, next_attempt_at, consecutive_failures, last_error, updated_at)
+             VALUES ('tiktok.com', NOW() + ($1 * INTERVAL '1 second'), 1, $2, NOW())
+             ON CONFLICT (host_key) DO UPDATE
+             SET next_attempt_at = GREATEST(source_host_states.next_attempt_at, EXCLUDED.next_attempt_at),
+                 consecutive_failures = source_host_states.consecutive_failures + 1,
+                 last_error = EXCLUDED.last_error, updated_at = NOW()"
+        )
+        .bind(cooldown_seconds)
+        .bind(message.chars().take(1000).collect::<String>())
+        .execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
