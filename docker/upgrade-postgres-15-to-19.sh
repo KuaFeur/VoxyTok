@@ -51,8 +51,19 @@ elif [[ ! -w "$PGDATA" || ! -w "$NEW_DATA" ]]; then
   exit 1
 fi
 
-echo "[VoxyTok] Preparing a fresh PostgreSQL 19 cluster..."
-run_pg "$NEW_BIN/initdb" -D "$NEW_DATA" --username=postgres --encoding=UTF8 --auth-local=trust --auth-host=trust
+CHECKSUM_VERSION="$(run_pg "$OLD_BIN/pg_controldata" "$PGDATA" | awk -F': *' '/Data page checksum version/ {print $2}')"
+if [[ ! "$CHECKSUM_VERSION" =~ ^[0-9]+$ ]]; then
+  echo "[VoxyTok] Could not determine the old cluster's data-checksum setting; refusing to guess." >&2
+  exit 1
+fi
+if [[ "$CHECKSUM_VERSION" == "0" ]]; then
+  CHECKSUM_ARGS=(--no-data-checksums)
+else
+  CHECKSUM_ARGS=(--data-checksums)
+fi
+
+echo "[VoxyTok] Preparing PostgreSQL 19 cluster (preserving data checksum setting: $CHECKSUM_VERSION)..."
+run_pg "$NEW_BIN/initdb" -D "$NEW_DATA" --username=postgres --encoding=UTF8 --auth-local=trust --auth-host=trust "${CHECKSUM_ARGS[@]}"
 
 UPGRADE_ARGS=(
   --old-bindir="$OLD_BIN"
