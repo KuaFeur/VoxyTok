@@ -51,8 +51,11 @@ elif [[ ! -w "$PGDATA" || ! -w "$NEW_DATA" ]]; then
   exit 1
 fi
 
-CHECKSUM_VERSION="$(run_pg "$OLD_BIN/pg_controldata" "$PGDATA" | awk -F': *' '/Data page checksum version/ {print $2}')"
-if [[ ! "$CHECKSUM_VERSION" =~ ^[0-9]+$ ]]; then
+OLD_CONTROL="$(run_pg "$OLD_BIN/pg_controldata" "$PGDATA")"
+CHECKSUM_VERSION="$(printf '%s\n' "$OLD_CONTROL" | awk -F': *' '/^Data page checksum version:/ {print $2}')"
+LC_COLLATE="$(printf '%s\n' "$OLD_CONTROL" | awk -F': *' '/^LC_COLLATE:/ {print $2}')"
+LC_CTYPE="$(printf '%s\n' "$OLD_CONTROL" | awk -F': *' '/^LC_CTYPE:/ {print $2}')"
+if [[ ! "$CHECKSUM_VERSION" =~ ^[0-9]+$ || -z "$LC_COLLATE" || -z "$LC_CTYPE" ]]; then
   echo "[VoxyTok] Could not determine the old cluster's data-checksum setting; refusing to guess." >&2
   exit 1
 fi
@@ -63,7 +66,7 @@ else
 fi
 
 echo "[VoxyTok] Preparing PostgreSQL 19 cluster (preserving data checksum setting: $CHECKSUM_VERSION)..."
-run_pg "$NEW_BIN/initdb" -D "$NEW_DATA" --username=postgres --encoding=UTF8 --auth-local=trust --auth-host=trust "${CHECKSUM_ARGS[@]}"
+run_pg "$NEW_BIN/initdb" -D "$NEW_DATA" --username=postgres --encoding=UTF8 --lc-collate="$LC_COLLATE" --lc-ctype="$LC_CTYPE" --auth-local=trust --auth-host=trust "${CHECKSUM_ARGS[@]}"
 
 UPGRADE_ARGS=(
   --old-bindir="$OLD_BIN"
