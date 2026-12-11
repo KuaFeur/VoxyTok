@@ -28,7 +28,7 @@ There is no honest way to promise that public TikTok endpoints or public RSSHub 
 Instead:
 
 - bounded global concurrency (up to 32 creator lookups at a time);
-- 15-second per-profile polling target by default; the existing `PUBLIC_POLL_INTERVAL_SECONDS` setting remains optional for operators who already use it (effective range 15-3600 seconds);
+- fixed 15-second per-profile polling target; no polling environment variable is required or read;
 - per-host source state and cooldowns;
 - respect `Retry-After` on HTTP 429;
 - exponential cooldown after repeated failures;
