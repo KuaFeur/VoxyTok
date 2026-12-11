@@ -208,6 +208,12 @@ pub async fn run(db: PgPool, sources: Vec<SourceAdapter>, poll_interval: Duratio
         tracing::error!("public profile monitor has no acquisition sources; creator monitoring is disabled");
         return;
     }
+    tracing::info!(
+        poll_interval_seconds = poll_interval.as_secs().max(15),
+        max_concurrent_checks = 32,
+        source_count = sources.len(),
+        "TikTok public video monitor configured"
+    );
     let sources = Arc::new(sources);
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     let mut tasks: JoinSet<(Uuid, anyhow::Result<()>)> = JoinSet::new();
