@@ -233,6 +233,66 @@ fn parse_room_alive(value: &Value) -> anyhow::Result<bool> {
         .ok_or_else(|| anyhow::anyhow!("TikTok room check returned no boolean alive status"))
 }
 
+fn find_json_value<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    if let Some(object) = value.as_object() {
+        if let Some(found) = object.get(key) { return Some(found); }
+        for child in object.values() {
+            if let Some(found) = find_json_value(child, key) { return Some(found); }
+        }
+    } else if let Some(array) = value.as_array() {
+        for child in array {
+            if let Some(found) = find_json_value(child, key) { return Some(found); }
+        }
+    }
+    None
+}
+
+fn parse_room_started_at(value: &Value) -> Option<DateTime<Utc>> {
+    let timestamp = find_json_value(value, "create_time")
+        .or_else(|| find_json_value(value, "createTime"))
+        .or_else(|| find_json_value(value, "start_time"))
+        .or_else(|| find_json_value(value, "startTime"))
+        .and_then(|value| value.as_i64().or_else(|| value.as_str().and_then(|text| text.parse::<i64>().ok())))?;
+    let timestamp = if timestamp > 10_000_000_000 { timestamp / 1000 } else { timestamp };
+    DateTime::from_timestamp(timestamp, 0)
+}
+
+async fn fetch_room_started_at(client: &Client, room_id: &str) -> anyhow::Result<Option<DateTime<Utc>>> {
+    let endpoint = Url::parse("https://webcast.tiktok.com/webcast/room/info")?;
+    let response = apply_tiktok_web_headers(client.get(endpoint), "https://www.tiktok.com", "https://www.tiktok.com/")
+        .query(TIKTOK_HTTP_PARAMS)
+        .query(&[("room_id", room_id)])
+        .send().await?;
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response.headers().get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()).unwrap_or("unknown");
+        anyhow::bail!("TikTok room info is rate-limited (Retry-After: {retry_after})");
+    }
+    if response.status() == StatusCode::FORBIDDEN {
+        anyhow::bail!("TikTok room info denied access (HTTP 403)");
+    }
+    if !response.status().is_success() {
+        anyhow::bail!("TikTok room info returned HTTP {}", response.status());
+    }
+    let body: Value = response.json().await?;
+    Ok(parse_room_started_at(&body))
+}
+
+async fn fetch_verified_room_status(client: &Client, room_id: &str, require_started_at: bool) -> anyhow::Result<LiveStatus> {
+    let alive = tokio::time::timeout(Duration::from_secs(2), fetch_room_alive_status(client, room_id)).await
+        .map_err(|_| anyhow::anyhow!("TikTok room check timed out after 2 seconds"))??;
+    if !alive {
+        return Ok(LiveStatus { is_live: false, room_id: None, started_at: None });
+    }
+    let started_at = if require_started_at {
+        tokio::time::timeout(Duration::from_secs(1), fetch_room_started_at(client, room_id)).await
+            .map_err(|_| anyhow::anyhow!("TikTok room info timed out while resolving first LIVE observation"))??
+            .ok_or_else(|| anyhow::anyhow!("TikTok room info did not provide a start timestamp for the first LIVE observation"))?
+    } else {
+        None
+    };
+    Ok(LiveStatus { is_live: true, room_id: Some(room_id.to_owned()), started_at })
+}
 async fn fetch_room_alive_status(client: &Client, room_id: &str) -> anyhow::Result<bool> {
     let endpoint = Url::parse("https://webcast.tiktok.com/webcast/room/check_alive/")?;
     let origin = "https://www.tiktok.com";
