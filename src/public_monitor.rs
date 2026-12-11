@@ -9,6 +9,10 @@ use crate::sources::{PublicProfile, SourceAdapter, SourceFailure};
 
 const RSS_SOURCE_ROTATION_WINDOW_SECONDS: i64 = 300;
 
+fn rss_source_rotation_offset(creator_id: Uuid, source_count: usize) -> usize {
+    if source_count == 0 { 0 } else { (creator_id.as_u128() % source_count as u128) as usize }
+}
+
 #[cfg(test)]
 fn rss_source_recently_attempted(last_attempt: Option<&DateTime<Utc>>, now: &DateTime<Utc>) -> bool {
     last_attempt.is_some_and(|last| now.signed_duration_since(last.to_owned()) < ChronoDuration::seconds(RSS_SOURCE_ROTATION_WINDOW_SECONDS))
@@ -188,7 +192,15 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
     // Load source/host cooldowns in two queries rather than querying PostgreSQL
     // once or twice for every RSSHub instance in the 20-host pool.
     let (blocked_source_keys, blocked_host_keys) = load_source_blocklists(db, creator.id, sources).await?;
-    for source in sources {
+    // Keep direct TikTok paths first, but hash each creator's RSSHub starting
+    // offset so a large batch does not send every first fallback to rsshub.app.
+    let direct_sources = sources.iter().filter(|source| !source.is_rsshub()).collect::<Vec<_>>();
+    let rss_sources = sources.iter().filter(|source| source.is_rsshub()).collect::<Vec<_>>();
+    let rss_offset = rss_source_rotation_offset(creator.id, rss_sources.len());
+    let ordered_sources = direct_sources.into_iter()
+        .chain(rss_sources.iter().cycle().skip(rss_offset).take(rss_sources.len()).copied())
+        .collect::<Vec<_>>();
+    for source in ordered_sources {
         let source_key = source.key();
         let host_key = source.host_key();
         if blocked_source_keys.contains(&source_key) || blocked_host_keys.contains(&host_key) { continue; }
@@ -319,6 +331,14 @@ pub async fn run(db: PgPool, sources: Vec<SourceAdapter>, poll_interval: Duratio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rss_source_start_offsets_distribute_creators_across_the_pool() {
+        let offsets = (0..20u128)
+            .map(|id| rss_source_rotation_offset(Uuid::from_u128(id), 20))
+            .collect::<HashSet<_>>();
+        assert_eq!(offsets.len(), 20);
+    }
 
     #[test]
     fn rss_sources_are_not_reused_within_five_minutes() {
