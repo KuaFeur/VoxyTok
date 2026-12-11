@@ -35,7 +35,7 @@ Instead:
 - shared database deduplication across all sources;
 - skip sources in cooldown and fail over to the next configured retrieval path;
 - no aggressive retries after 403, 429, challenge pages or malformed responses;
-- preserve error class, latency, success/failure counters and last successful poll.
+- preserve error class, source lookup latency, publication-to-detection lag for emitted videos, success/failure counters and last successful poll.
 
 If every available path is unavailable, the creator remains monitored and retries after backoff. VoxyTok reports degraded monitoring rather than silently claiming real-time coverage.
 
