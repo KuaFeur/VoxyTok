@@ -17,6 +17,8 @@ struct DueCreator {
     id: Uuid,
     username: String,
     monitoring_started_at: Option<DateTime<Utc>>,
+    previous_is_live: Option<bool>,
+    previous_room_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -91,6 +93,16 @@ fn is_new_live_session(
             Some(false) => true,
             Some(true) => previous_room_id != status.room_id.as_deref(),
         }
+}
+
+
+fn should_confirm_live_room(
+    previous_is_live: Option<bool>,
+    previous_room_id: Option<&str>,
+    status: &LiveStatus,
+) -> bool {
+    status.is_live
+        && (previous_is_live != Some(true) || previous_room_id != status.room_id.as_deref())
 }
 
 fn parse_status_and_room(value: &Value) -> anyhow::Result<LiveStatus> {
@@ -299,9 +311,21 @@ async fn fetch_page_status(client: &Client, username: &str, base_url: &Url) -> a
     parse_status_and_room(&extract_embedded_state(&html)?)
 }
 
-async fn fetch_live_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatusCheck> {
+async fn fetch_live_status(
+    client: &Client,
+    username: &str,
+    base_url: &Url,
+    previous_is_live: Option<bool>,
+    previous_room_id: Option<&str>,
+) -> anyhow::Result<LiveStatusCheck> {
     match fetch_api_status(client, username, base_url).await {
         Ok(status) if status.is_live => {
+            // The primary LIVE status endpoint is sufficient for an unchanged
+            // room. Confirm only a new/changed room to avoid a second request
+            // and up to two seconds of avoidable latency on every poll.
+            if !should_confirm_live_room(previous_is_live, previous_room_id, &status) {
+                return Ok(LiveStatusCheck { status, shared_cooldown: None });
+            }
             let Some(room_id) = status.room_id.as_deref() else {
                 return Err(anyhow::anyhow!("TikTok reports LIVE without a room ID"));
             };
@@ -342,7 +366,8 @@ async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<Due
     let mut tx = db.begin().await?;
     let creators = sqlx::query_as::<_, DueCreator>(
         "WITH due AS MATERIALIZED (
-            SELECT c.id, c.username, c.monitoring_started_at
+            SELECT c.id, c.username, c.monitoring_started_at,
+                   s.is_live AS previous_is_live, s.room_id AS previous_room_id
             FROM creators c
             LEFT JOIN creator_live_states s ON s.creator_id = c.id
             WHERE c.enabled = TRUE
@@ -363,8 +388,9 @@ async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<Due
                 SET lease_until = EXCLUDED.lease_until, updated_at = NOW()
             RETURNING creator_id
          )
-         SELECT due.id, due.username, due.monitoring_started_at FROM due
-         JOIN claimed ON claimed.creator_id = due.id"
+         SELECT due.id, due.username, due.monitoring_started_at,
+                due.previous_is_live, due.previous_room_id
+         FROM due JOIN claimed ON claimed.creator_id = due.id"
     )
     .bind(limit as i64)
     .fetch_all(&mut *tx).await?;
@@ -553,7 +579,13 @@ async fn poll_one(
     base_url: Url,
 ) {
     let check_started = Instant::now();
-    match fetch_live_status(&client, &creator.username, &base_url).await {
+    match fetch_live_status(
+        &client,
+        &creator.username,
+        &base_url,
+        creator.previous_is_live,
+        creator.previous_room_id.as_deref(),
+    ).await {
         Ok(check) => {
             if let Some((cooldown_seconds, message)) = check.shared_cooldown
                 && let Err(error) = record_shared_host_cooldown(&db, cooldown_seconds, &message).await
@@ -652,6 +684,18 @@ mod tests {
         assert!(TIKTOK_WEB_PARAMS.contains(&("resp_content_type", "protobuf")));
         assert!(TIKTOK_WEB_PARAMS.contains(&("webcast_sdk_version", "1.3.0")));
         assert!(!TIKTOK_WEB_PARAMS.iter().any(|(name, _)| *name == "device_id"));
+    }
+
+    #[test]
+    fn unchanged_live_room_skips_secondary_confirmation() {
+        let same = LiveStatus { is_live: true, room_id: Some("room-a".to_owned()), started_at: None };
+        let changed = LiveStatus { is_live: true, room_id: Some("room-b".to_owned()), started_at: None };
+        let offline = LiveStatus { is_live: false, room_id: None, started_at: None };
+        assert!(!should_confirm_live_room(Some(true), Some("room-a"), &same));
+        assert!(should_confirm_live_room(Some(true), Some("room-a"), &changed));
+        assert!(should_confirm_live_room(Some(false), None, &same));
+        assert!(!should_confirm_live_room(Some(true), Some("room-a"), &offline));
+        assert!(should_confirm_live_room(None, None, &same));
     }
 
     #[test]
