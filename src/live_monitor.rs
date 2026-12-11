@@ -16,6 +16,7 @@ struct LiveStatus {
 struct DueCreator {
     id: Uuid,
     username: String,
+    monitoring_started_at: Option<DateTime<Utc>>,
 }
 
 fn json_status(value: &Value) -> Option<i64> {
@@ -64,12 +65,23 @@ fn find_live_room(value: &Value) -> Option<&Value> {
     None
 }
 
-fn is_new_live_session(previous_is_live: Option<bool>, previous_room_id: Option<&str>, status: &LiveStatus) -> bool {
+fn is_new_live_session(
+    previous_is_live: Option<bool>,
+    previous_room_id: Option<&str>,
+    status: &LiveStatus,
+    monitoring_started_at: Option<DateTime<Utc>>,
+) -> bool {
     status.is_live
         && match previous_is_live {
-            // The first successful observation is a baseline: registering a
-            // creator while already live must not fabricate a start event.
-            None => false,
+            // On the first observation, emit only when TikTok provides a room
+            // start time at or after monitoring was enabled. This avoids both
+            // missing a newly-started LIVE and fabricating an event for an
+            // already-live creator added to monitoring.
+            None => status.started_at.zip(monitoring_started_at).is_some_and(
+                |(started_at, monitored_at)| {
+                    started_at >= monitored_at - chrono::Duration::seconds(5)
+                },
+            ),
             Some(false) => true,
             Some(true) => previous_room_id != status.room_id.as_deref(),
         }
@@ -333,7 +345,7 @@ async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<Due
     let mut tx = db.begin().await?;
     let creators = sqlx::query_as::<_, DueCreator>(
         "WITH due AS MATERIALIZED (
-            SELECT c.id, c.username
+            SELECT c.id, c.username, c.monitoring_started_at
             FROM creators c
             LEFT JOIN creator_live_states s ON s.creator_id = c.id
             WHERE c.enabled = TRUE
@@ -354,7 +366,7 @@ async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<Due
                 SET lease_until = EXCLUDED.lease_until, updated_at = NOW()
             RETURNING creator_id
          )
-         SELECT due.id, due.username FROM due
+         SELECT due.id, due.username, due.monitoring_started_at FROM due
          JOIN claimed ON claimed.creator_id = due.id"
     )
     .bind(limit as i64)
@@ -448,7 +460,12 @@ async fn record_success(
         "SELECT is_live, room_id FROM creator_live_states WHERE creator_id = $1 FOR UPDATE"
     ).bind(creator.id).fetch_one(&mut *tx).await?;
 
-    let new_session = is_new_live_session(previous.0, previous.1.as_deref(), &status);
+    let new_session = is_new_live_session(
+        previous.0,
+        previous.1.as_deref(),
+        &status,
+        creator.monitoring_started_at,
+    );
     let detected_room_id = status.room_id.clone();
     let detection_latency_ms = status.started_at.as_ref().map(|started_at| {
         Utc::now().timestamp_millis()
@@ -614,11 +631,36 @@ mod tests {
         let next = LiveStatus { is_live: true, room_id: Some("room-b".to_owned()), started_at: None };
         let offline = LiveStatus { is_live: false, room_id: None, started_at: None };
 
-        assert!(!is_new_live_session(None, None, &first), "first observation must establish a baseline");
-        assert!(is_new_live_session(Some(false), None, &first));
-        assert!(!is_new_live_session(Some(true), Some("room-a"), &same));
-        assert!(is_new_live_session(Some(true), Some("room-a"), &next));
-        assert!(!is_new_live_session(Some(true), Some("room-a"), &offline));
+        assert!(!is_new_live_session(None, None, &first, None));
+        assert!(is_new_live_session(Some(false), None, &first, None));
+        assert!(!is_new_live_session(Some(true), Some("room-a"), &same, None));
+        assert!(is_new_live_session(Some(true), Some("room-a"), &next, None));
+        assert!(!is_new_live_session(Some(true), Some("room-a"), &offline, None));
+    }
+
+    #[test]
+    fn first_observation_only_emits_lives_started_after_monitoring_was_enabled() {
+        let monitoring_started_at = DateTime::from_timestamp(1_797_000_000, 0).unwrap();
+        let just_started = LiveStatus {
+            is_live: true,
+            room_id: Some("room-new".to_owned()),
+            started_at: Some(monitoring_started_at + chrono::Duration::seconds(2)),
+        };
+        let already_live = LiveStatus {
+            is_live: true,
+            room_id: Some("room-old".to_owned()),
+            started_at: Some(monitoring_started_at - chrono::Duration::minutes(10)),
+        };
+        let unknown_start = LiveStatus {
+            is_live: true,
+            room_id: Some("room-unknown".to_owned()),
+            started_at: None,
+        };
+
+        assert!(is_new_live_session(None, None, &just_started, Some(monitoring_started_at)));
+        assert!(!is_new_live_session(None, None, &already_live, Some(monitoring_started_at)));
+        assert!(!is_new_live_session(None, None, &unknown_start, Some(monitoring_started_at)));
+        assert!(!is_new_live_session(None, None, &just_started, None));
     }
 
     #[test]
