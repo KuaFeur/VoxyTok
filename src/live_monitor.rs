@@ -294,15 +294,19 @@ async fn fetch_live_status(client: &Client, username: &str, base_url: &Url) -> a
             let Some(room_id) = status.room_id.as_deref() else {
                 return Err(anyhow::anyhow!("TikTok reports LIVE without a room ID"));
             };
-            match fetch_room_alive_status(client, room_id).await {
-                Ok(true) => Ok(status),
-                Ok(false) => {
+            match tokio::time::timeout(Duration::from_secs(2), fetch_room_alive_status(client, room_id)).await {
+                Ok(Ok(true)) => Ok(status),
+                Ok(Ok(false)) => {
                     tracing::warn!(creator = %username, room_id, "TikTok LIVE API and room-alive endpoint disagree; checking public LIVE page");
                     fetch_page_status(client, username, base_url).await
                         .map_err(|page_error| anyhow::anyhow!("LIVE API reports active room {room_id}, room-alive endpoint reports offline, and public page fallback failed ({page_error})"))
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     tracing::debug!(creator = %username, %error, "TikTok room-alive confirmation unavailable; keeping successful LIVE API result");
+                    Ok(status)
+                }
+                Err(_) => {
+                    tracing::debug!(creator = %username, "TikTok room-alive confirmation timed out after 2 seconds; keeping successful LIVE API result");
                     Ok(status)
                 }
             }
