@@ -138,7 +138,7 @@ async fn ingest_profile(db: &PgPool, creator: &DueCreator, profile: PublicProfil
     tx.commit().await?;
     let mut rng = OsRng;
     let jitter_seconds = (rng.next_u32() % 61) as i64;
-    let next_poll_seconds = poll_interval.as_secs().max(60) as i64 + jitter_seconds;
+    let next_poll_seconds = poll_interval.as_secs().max(15) as i64 + (jitter_seconds % 4);
     let Some(lease_until) = creator.poll_lease_until else {
         anyhow::bail!("claimed creator poll has no lease deadline");
     };
@@ -209,14 +209,14 @@ pub async fn run(db: PgPool, sources: Vec<SourceAdapter>, poll_interval: Duratio
         return;
     }
     let sources = Arc::new(sources);
-    let mut ticker = tokio::time::interval(Duration::from_secs(5));
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
     let mut tasks: JoinSet<(Uuid, anyhow::Result<()>)> = JoinSet::new();
     let mut running_ids = HashSet::new();
 
     loop {
         tokio::select! {
             _ = ticker.tick() => {
-                if tasks.len() >= 8 {
+                if tasks.len() >= 32 {
                     continue;
                 }
                 let active_ids = running_ids.iter().copied().collect::<Vec<_>>();
@@ -227,7 +227,7 @@ pub async fn run(db: PgPool, sources: Vec<SourceAdapter>, poll_interval: Duratio
                 match due {
                     Ok(creators) => {
                         for creator in creators {
-                            if tasks.len() >= 8 {
+                            if tasks.len() >= 32 {
                                 break;
                             }
                             let creator_id = creator.id;
