@@ -740,7 +740,7 @@ mod tests {
             mock_client,
             Duration::from_secs(300),
             32,
-            mock_base_url,
+            mock_base_url.clone(),
         ));
         tokio::time::sleep(Duration::from_secs(3)).await;
         scheduler.abort();
