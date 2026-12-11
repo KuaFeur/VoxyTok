@@ -120,12 +120,12 @@
     },
     {
       "name": "Public profile polling interval (seconds)",
-      "description": "Default is 300 seconds (5 minutes). Allowed range: 60-3600. Eight concurrent creator lookups; best-effort polling.",
+      "description": "Default is 15 seconds; minimum 15 seconds. The scheduler supports up to 32 concurrent creator lookups. Best-effort public TikTok polling.",
       "env_variable": "PUBLIC_POLL_INTERVAL_SECONDS",
-      "default_value": "300",
+      "default_value": "15",
       "user_viewable": false,
       "user_editable": true,
-      "rules": "required|integer|between:60,3600",
+      "rules": "required|integer|between:15,3600",
       "field_type": "text"
     },
     {
