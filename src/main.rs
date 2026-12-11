@@ -402,6 +402,7 @@ async fn main() -> anyhow::Result<()> {
         .build()?;
     let mut public_sources: Vec<sources::SourceAdapter> = Vec::new();
     public_sources.push(sources::SourceAdapter::TikTokPublicProfile(sources::TikTokPublicProfileSource::new(source_http.clone())));
+    public_sources.push(sources::SourceAdapter::TikTokProfilePage(sources::TikTokProfilePageSource::new(source_http.clone())));
     // Built-in community pool: no API keys or extra Egg variables required.
     // RSSHub instances are best-effort; per-host cooldowns and per-creator rotation
     // prevent repeated requests to a failing or recently used instance.
