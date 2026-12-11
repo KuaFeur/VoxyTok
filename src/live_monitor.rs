@@ -155,39 +155,19 @@ fn extract_embedded_state(html: &str) -> anyhow::Result<Value> {
     anyhow::bail!("TikTok LIVE page does not expose a parseable embedded state")
 }
 
-const TIKTOK_WEB_PARAMS: &[(&str, &str)] = &[
+const TIKTOK_HTTP_PARAMS: &[(&str, &str)] = &[
+    // These are HTTP web-client parameters, not the separate WebSocket
+    // handshake parameters (identity/live_id/resp_content_type).
     ("aid", "1988"),
-    ("app_language", "en-US"),
+    ("app_language", "fr"),
     ("app_name", "tiktok_web"),
-    ("browser_language", "en"),
-    ("browser_name", "Mozilla"),
-    ("browser_online", "true"),
-    ("browser_platform", "Win32"),
-    ("browser_version", "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/102.0.5005.63 Safari/537.36"),
-    ("cookie_enabled", "true"),
-    ("cursor", ""),
-    ("internal_ext", ""),
-    ("device_platform", "web"),
-    ("focus_state", "true"),
-    ("from_page", "user"),
-    ("history_len", "4"),
-    ("is_fullscreen", "false"),
-    ("is_page_visible", "true"),
-    ("did_rule", "3"),
-    ("fetch_rule", "1"),
-    ("identity", "audience"),
-    ("last_rtt", "0"),
-    ("live_id", "12"),
-    ("resp_content_type", "protobuf"),
-    ("screen_height", "1152"),
-    ("screen_width", "2048"),
-    ("tz_name", "Europe/Berlin"),
-    ("referer", "https://www.tiktok.com/"),
-    ("root_referer", "https://www.tiktok.com/"),
+    ("browser_language", "fr-FR"),
+    ("region", "FR"),
+    ("device_platform", "web_pc"),
+    ("user_is_login", "false"),
+    ("webcast_language", "fr"),
     ("msToken", ""),
-    ("version_code", "180800"),
-    ("webcast_sdk_version", "1.3.0"),
-    ("update_version_code", "1.3.0"),
+    ("staleTime", "600000"),
 ];
 
 const TIKTOK_WEB_USER_AGENT: &str =
@@ -215,7 +195,7 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
     // arbitrary device IDs, region overrides and synthetic cookies can cause
     // TikTok to reject otherwise valid requests with params_error.
     let response = apply_tiktok_web_headers(client.get(endpoint), base_url.origin().ascii_serialization().as_str(), referer.as_str())
-        .query(TIKTOK_WEB_PARAMS)
+        .query(TIKTOK_HTTP_PARAMS)
         .query(&[
             ("webcast_language", "en-US"),
             ("uniqueId", username),
@@ -260,7 +240,7 @@ async fn fetch_room_alive_status(client: &Client, room_id: &str) -> anyhow::Resu
     let origin = "https://www.tiktok.com";
     let referer = "https://www.tiktok.com/";
     let response = apply_tiktok_web_headers(client.get(endpoint), origin, referer)
-        .query(TIKTOK_WEB_PARAMS)
+        .query(TIKTOK_HTTP_PARAMS)
         .query(&[
             ("webcast_language", "en-US"),
             ("room_ids", room_id),
@@ -309,6 +289,60 @@ async fn fetch_page_status(client: &Client, username: &str, base_url: &Url) -> a
         anyhow::bail!("TikTok LIVE page returned an access challenge");
     }
     parse_status_and_room(&extract_embedded_state(&html)?)
+}
+
+fn profile_room_id(value: &Value) -> anyhow::Result<Option<String>> {
+    let user = value.pointer("/__DEFAULT_SCOPE__/webapp.user-detail/userInfo/user")
+        .ok_or_else(|| anyhow::anyhow!("TikTok profile state does not contain userInfo.user"))?;
+    let room_id = user.get("roomId")
+        .and_then(|value| value.as_str().map(str::to_owned)
+            .or_else(|| value.as_i64().map(|number| number.to_string()))
+            .or_else(|| value.as_u64().map(|number| number.to_string())))
+        .filter(|value| !value.is_empty() && value != "0");
+    Ok(room_id)
+}
+
+async fn fetch_profile_room_status(
+    client: &Client,
+    username: &str,
+    base_url: &Url,
+) -> anyhow::Result<LiveStatus> {
+    let profile_url = base_url.join(&format!("/@{username}"))?;
+    let response = client.get(profile_url)
+        .header(header::USER_AGENT, TIKTOK_WEB_USER_AGENT)
+        .header(header::ACCEPT, "text/html,application/xhtml+xml")
+        .header(header::ACCEPT_LANGUAGE, "fr-FR,fr;q=0.9,en;q=0.8")
+        .header(header::REFERER, base_url.as_str())
+        .header(header::CACHE_CONTROL, "max-age=0")
+        .send().await?;
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response.headers().get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()).unwrap_or("unknown");
+        anyhow::bail!("TikTok profile fallback is rate-limited (Retry-After: {retry_after})");
+    }
+    if status == StatusCode::FORBIDDEN {
+        anyhow::bail!("TikTok profile fallback is access-restricted (HTTP 403)");
+    }
+    if !status.is_success() {
+        anyhow::bail!("TikTok profile fallback returned HTTP {status}");
+    }
+    let html = response.text().await?;
+    let lower_html = html.to_ascii_lowercase();
+    if lower_html.contains("_wafchallengeid")
+        || (lower_html.contains("captcha") && !html.contains("__UNIVERSAL_DATA_FOR_REHYDRATION__")) {
+        anyhow::bail!("TikTok profile fallback returned an access challenge");
+    }
+    let state = extract_embedded_state(&html)?;
+    let Some(room_id) = profile_room_id(&state)? else {
+        return Ok(LiveStatus { is_live: false, room_id: None, started_at: None });
+    };
+    match tokio::time::timeout(Duration::from_secs(2), fetch_room_alive_status(client, &room_id)).await {
+        Ok(Ok(true)) => Ok(LiveStatus { is_live: true, room_id: Some(room_id), started_at: None }),
+        Ok(Ok(false)) => Ok(LiveStatus { is_live: false, room_id: None, started_at: None }),
+        Ok(Err(error)) => Err(error.context("TikTok profile room-alive verification failed")),
+        Err(_) => anyhow::bail!("TikTok profile room-alive verification timed out after 2 seconds"),
+    }
 }
 
 async fn fetch_live_status(
@@ -363,10 +397,17 @@ async fn fetch_live_status(
                 return Err(api_error);
             }
             tracing::debug!(creator = %username, %api_error, "TikTok LIVE API lookup failed; trying the public LIVE page");
-            tokio::time::timeout(STATUS_REQUEST_TIMEOUT, fetch_page_status(client, username, base_url)).await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok LIVE page fallback timed out after 5 seconds")))
-                .map(|status| LiveStatusCheck { status, shared_cooldown: None })
-                .map_err(|page_error| anyhow::anyhow!("LIVE API failed ({api_error}); public page fallback failed ({page_error})"))
+            match tokio::time::timeout(STATUS_REQUEST_TIMEOUT, fetch_page_status(client, username, base_url)).await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok LIVE page fallback timed out after 5 seconds"))) {
+                Ok(status) => Ok(LiveStatusCheck { status, shared_cooldown: None }),
+                Err(page_error) => {
+                    tracing::debug!(creator = %username, %page_error, "TikTok LIVE page unavailable; trying public profile room state");
+                    tokio::time::timeout(Duration::from_secs(3), fetch_profile_room_status(client, username, base_url)).await
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok profile fallback timed out after 3 seconds")))
+                        .map(|status| LiveStatusCheck { status, shared_cooldown: None })
+                        .map_err(|profile_error| anyhow::anyhow!("LIVE API failed ({api_error}); LIVE page fallback failed ({page_error}); profile room fallback failed ({profile_error})"))
+                }
+            }
         }
     }
 }
@@ -701,6 +742,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn profile_room_id_uses_public_user_detail_state_and_rejects_zero() {
+        let live = json!({"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{"roomId":"123456"}}}}});
+        let offline = json!({"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{"roomId":"0"}}}}});
+        assert_eq!(profile_room_id(&live).unwrap().as_deref(), Some("123456"));
+        assert_eq!(profile_room_id(&offline).unwrap(), None);
+    }
+
+    #[test]
+    fn tiktok_http_params_use_http_not_websocket_defaults() {
+        assert!(TIKTOK_HTTP_PARAMS.contains(&("device_platform", "web_pc")));
+        assert!(TIKTOK_HTTP_PARAMS.contains(&("user_is_login", "false")));
+        assert!(TIKTOK_HTTP_PARAMS.contains(&("staleTime", "600000")));
+        assert!(!TIKTOK_HTTP_PARAMS.iter().any(|(name, _)| *name == "identity"));
+        assert!(!TIKTOK_HTTP_PARAMS.iter().any(|(name, _)| *name == "resp_content_type"));
+    }
+
+    #[test]
     fn tiktok_headers_leave_authority_to_the_request_url() {
         let request = apply_tiktok_web_headers(
             Client::new().get("https://webcast.tiktok.com/webcast/room/check_alive/"),
@@ -713,13 +771,13 @@ mod tests {
 
     #[test]
     fn tiktok_web_defaults_include_required_live_api_parameters() {
-        assert!(TIKTOK_WEB_PARAMS.contains(&("aid", "1988")));
-        assert!(TIKTOK_WEB_PARAMS.contains(&("app_name", "tiktok_web")));
-        assert!(TIKTOK_WEB_PARAMS.contains(&("device_platform", "web")));
-        assert!(TIKTOK_WEB_PARAMS.contains(&("from_page", "user")));
-        assert!(TIKTOK_WEB_PARAMS.contains(&("resp_content_type", "protobuf")));
-        assert!(TIKTOK_WEB_PARAMS.contains(&("webcast_sdk_version", "1.3.0")));
-        assert!(!TIKTOK_WEB_PARAMS.iter().any(|(name, _)| *name == "device_id"));
+        assert!(TIKTOK_HTTP_PARAMS.contains(&("aid", "1988")));
+        assert!(TIKTOK_HTTP_PARAMS.contains(&("app_name", "tiktok_web")));
+        assert!(TIKTOK_HTTP_PARAMS.contains(&("device_platform", "web")));
+        assert!(TIKTOK_HTTP_PARAMS.contains(&("from_page", "user")));
+        assert!(TIKTOK_HTTP_PARAMS.contains(&("resp_content_type", "protobuf")));
+        assert!(TIKTOK_HTTP_PARAMS.contains(&("webcast_sdk_version", "1.3.0")));
+        assert!(!TIKTOK_HTTP_PARAMS.iter().any(|(name, _)| *name == "device_id"));
     }
 
     #[test]
