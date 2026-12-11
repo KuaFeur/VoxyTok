@@ -262,7 +262,7 @@ async fn fetch_room_started_at(client: &Client, room_id: &str) -> anyhow::Result
     let response = apply_tiktok_web_headers(client.get(endpoint), "https://www.tiktok.com", "https://www.tiktok.com/")
         .query(TIKTOK_HTTP_PARAMS)
         .query(&[("room_id", room_id)])
-        .send().await?;
+        .send().await.map_err(|error| anyhow::anyhow!("TikTok room info request failed: {error}"))?;
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
         let retry_after = response.headers().get(header::RETRY_AFTER)
             .and_then(|value| value.to_str().ok()).unwrap_or("unknown");
@@ -274,7 +274,7 @@ async fn fetch_room_started_at(client: &Client, room_id: &str) -> anyhow::Result
     if !response.status().is_success() {
         anyhow::bail!("TikTok room info returned HTTP {}", response.status());
     }
-    let body: Value = response.json().await?;
+    let body: Value = response.json().await.map_err(|error| anyhow::anyhow!("TikTok room info response was not valid JSON: {error}"))?;
     Ok(parse_room_started_at(&body))
 }
 
