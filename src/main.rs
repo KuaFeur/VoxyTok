@@ -412,7 +412,7 @@ async fn main() -> anyhow::Result<()> {
         public_sources.push(sources::SourceAdapter::RssHub(sources::RssProfileSource::new(source_http.clone(), base)));
     }
     let poll_interval_seconds = env::var("PUBLIC_POLL_INTERVAL_SECONDS")
-        .unwrap_or_else(|_| "300".to_owned()).parse::<u64>()?.clamp(60, 3600);
+        .unwrap_or_else(|_| "15".to_owned()).parse::<u64>()?.clamp(15, 3600);
     let public_source_count = public_sources.len();
     let public_db = db.clone();
     let public_poll_interval = Duration::from_secs(poll_interval_seconds);
@@ -422,10 +422,11 @@ async fn main() -> anyhow::Result<()> {
     };
     tokio::spawn(dispatch_loop(state.clone()));
     tokio::spawn(public_monitor::run(public_db, public_sources, public_poll_interval));
-    let live_poll_interval_seconds = env::var("LIVE_POLL_INTERVAL_SECONDS")
-        .unwrap_or_else(|_| "30".to_owned()).parse::<u64>()?.clamp(10, 300);
-    let live_max_concurrent_checks = env::var("LIVE_MAX_CONCURRENT_CHECKS")
-        .unwrap_or_else(|_| "32".to_owned()).parse::<usize>()?.clamp(1, 128);
+    // LIVE monitoring is tuned internally; RC2 users must not add Egg variables.
+    const LIVE_POLL_INTERVAL_SECONDS: u64 = 15;
+    const LIVE_MAX_CONCURRENT_CHECKS: usize = 32;
+    let live_poll_interval_seconds = LIVE_POLL_INTERVAL_SECONDS;
+    let live_max_concurrent_checks = LIVE_MAX_CONCURRENT_CHECKS;
     tracing::info!(
         poll_interval_seconds = live_poll_interval_seconds,
         max_concurrent_checks = live_max_concurrent_checks,
