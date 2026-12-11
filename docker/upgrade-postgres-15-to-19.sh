@@ -19,6 +19,7 @@ run_pg() {
 }
 
 OLD_SERVER_RUNNING=0
+STAGING_CREATED=0
 stop_old_server() {
   if [[ "$OLD_SERVER_RUNNING" == "1" ]]; then
     run_pg "$OLD_BIN/pg_ctl" -D "$PGDATA" -m fast -w stop || true
@@ -32,7 +33,7 @@ cleanup_upgrade() {
   # A failed pre-activation attempt must not poison the next container start.
   # Never remove the active cluster or a retained rollback copy.
   if [[ "$status" -ne 0 && -s "$PGDATA/PG_VERSION" && "$(cat "$PGDATA/PG_VERSION")" == "15" \
-      && ! -e "$BACKUP_DATA" && -d "$NEW_DATA" ]]; then
+      && ! -e "$BACKUP_DATA" && "$STAGING_CREATED" == "1" && -d "$NEW_DATA" ]]; then
     rm -rf "$NEW_DATA"
     echo "[VoxyTok] Removed the incomplete PostgreSQL 19 staging directory; PostgreSQL 15 remains untouched." >&2
   fi
@@ -65,6 +66,7 @@ if [[ -e "$NEW_DATA" || -e "$BACKUP_DATA" ]]; then
 fi
 
 mkdir -p "$NEW_DATA" "$SOCKET_DIR" "$WORK_DIR"
+STAGING_CREATED=1
 chmod 0700 "$NEW_DATA" "$SOCKET_DIR" "$WORK_DIR"
 if [[ "$(id -u)" -eq 0 ]]; then
   chown -R postgres:postgres "$PGDATA" "$NEW_DATA" "$SOCKET_DIR" "$WORK_DIR"
