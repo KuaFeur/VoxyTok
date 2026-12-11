@@ -137,7 +137,7 @@ async fn ingest_profile(db: &PgPool, creator: &DueCreator, profile: PublicProfil
     }
     tx.commit().await?;
     let mut rng = OsRng;
-    let jitter_seconds = (rng.next_u32() % 61) as i64;
+    let jitter_seconds = (rng.next_u32() % 4) as i64;
     let next_poll_seconds = poll_interval.as_secs().max(15) as i64 + (jitter_seconds % 4);
     let Some(lease_until) = creator.poll_lease_until else {
         anyhow::bail!("claimed creator poll has no lease deadline");
