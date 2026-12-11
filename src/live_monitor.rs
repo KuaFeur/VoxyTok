@@ -139,7 +139,7 @@ fn parse_status_and_room(value: &Value) -> anyhow::Result<LiveStatus> {
 }
 
 fn extract_embedded_state(html: &str) -> anyhow::Result<Value> {
-    for marker in ["id=\"SIGI_STATE\"", "id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\""] {
+    for marker in ["id=\"SIGI_STATE\"", "id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\"", "id=\"__FRONTITY_CONNECT_STATE__\""] {
         if let Some(marker_pos) = html.find(marker) {
             let script_start = html[marker_pos..].find('>')
                 .map(|offset| marker_pos + offset + 1)
@@ -302,6 +302,84 @@ fn profile_room_id(value: &Value) -> anyhow::Result<Option<String>> {
     Ok(room_id)
 }
 
+fn embed_profile_room_id(value: &Value) -> anyhow::Result<Option<String>> {
+    fn find_user_info(value: &Value) -> Option<&Value> {
+        if let Some(object) = value.as_object() {
+            if let Some(user_info) = object.get("userInfo") {
+                return Some(user_info);
+            }
+            for child in object.values() {
+                if let Some(found) = find_user_info(child) {
+                    return Some(found);
+                }
+            }
+        } else if let Some(array) = value.as_array() {
+            for child in array {
+                if let Some(found) = find_user_info(child) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    let user_info = find_user_info(value)
+        .ok_or_else(|| anyhow::anyhow!("TikTok embed state does not contain userInfo"))?;
+    let user = user_info.get("user").filter(|value| value.is_object()).unwrap_or(user_info);
+    let room_id = user.get("roomId")
+        .and_then(|value| value.as_str().map(str::to_owned)
+            .or_else(|| value.as_i64().map(|number| number.to_string()))
+            .or_else(|| value.as_u64().map(|number| number.to_string())))
+        .filter(|value| !value.is_empty() && value != "0");
+    if room_id.is_none() && user.get("roomId").is_none() {
+        anyhow::bail!("TikTok embed profile does not expose a roomId");
+    }
+    Ok(room_id)
+}
+
+async fn fetch_embed_room_status(
+    client: &Client,
+    username: &str,
+    base_url: &Url,
+) -> anyhow::Result<LiveStatus> {
+    let embed_url = base_url.join(&format!("/embed/@{username}"))?;
+    let response = client.get(embed_url)
+        .header(header::USER_AGENT, TIKTOK_WEB_USER_AGENT)
+        .header(header::ACCEPT, "text/html,application/xhtml+xml")
+        .header(header::ACCEPT_LANGUAGE, "fr-FR,fr;q=0.9,en;q=0.8")
+        .header(header::REFERER, base_url.as_str())
+        .header(header::CACHE_CONTROL, "max-age=0")
+        .send().await?;
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = response.headers().get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()).unwrap_or("unknown");
+        anyhow::bail!("TikTok embed profile is rate-limited (Retry-After: {retry_after})");
+    }
+    if status == StatusCode::FORBIDDEN {
+        anyhow::bail!("TikTok embed profile is access-restricted (HTTP 403)");
+    }
+    if !status.is_success() {
+        anyhow::bail!("TikTok embed profile returned HTTP {status}");
+    }
+    let html = response.text().await?;
+    let lower_html = html.to_ascii_lowercase();
+    if lower_html.contains("_wafchallengeid")
+        || (lower_html.contains("captcha") && !html.contains("__FRONTITY_CONNECT_STATE__")) {
+        anyhow::bail!("TikTok embed profile returned an access challenge");
+    }
+    let state = extract_embedded_state(&html)?;
+    let Some(room_id) = embed_profile_room_id(&state)? else {
+        return Ok(LiveStatus { is_live: false, room_id: None, started_at: None });
+    };
+    match tokio::time::timeout(Duration::from_secs(2), fetch_room_alive_status(client, &room_id)).await {
+        Ok(Ok(true)) => Ok(LiveStatus { is_live: true, room_id: Some(room_id), started_at: None }),
+        Ok(Ok(false)) => Ok(LiveStatus { is_live: false, room_id: None, started_at: None }),
+        Ok(Err(error)) => Err(error.context("TikTok embed room-alive verification failed")),
+        Err(_) => anyhow::bail!("TikTok embed room-alive verification timed out after 2 seconds"),
+    }
+}
+
 async fn fetch_profile_room_status(
     client: &Client,
     username: &str,
@@ -404,8 +482,16 @@ async fn fetch_live_status(
                     tracing::debug!(creator = %username, %page_error, "TikTok LIVE page unavailable; trying public profile room state");
                     tokio::time::timeout(Duration::from_secs(3), fetch_profile_room_status(client, username, base_url)).await
                         .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok profile fallback timed out after 3 seconds")))
-                        .map(|status| LiveStatusCheck { status, shared_cooldown: None })
-                        .map_err(|profile_error| anyhow::anyhow!("LIVE API failed ({api_error}); LIVE page fallback failed ({page_error}); profile room fallback failed ({profile_error})"))
+                        .map(|status| LiveStatusCheck { status, shared_cooldown: None }) {
+                        Ok(check) => Ok(check),
+                        Err(profile_error) => {
+                            tracing::debug!(creator = %username, %profile_error, "TikTok profile page unavailable; trying the embed profile state");
+                            tokio::time::timeout(Duration::from_secs(3), fetch_embed_room_status(client, username, base_url)).await
+                                .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok embed profile fallback timed out after 3 seconds")))
+                                .map(|status| LiveStatusCheck { status, shared_cooldown: None })
+                                .map_err(|embed_error| anyhow::anyhow!("LIVE API failed ({api_error}); LIVE page fallback failed ({page_error}); profile room fallback failed ({profile_error}); embed profile fallback failed ({embed_error})"))
+                        }
+                    }
                 }
             }
         }
@@ -740,6 +826,15 @@ pub async fn run(db: PgPool, client: Client, poll_interval: Duration, max_concur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embed_profile_room_id_reads_frontity_user_info() {
+        let live = json!({"source":{"data":{"/embed/@demo":{"userInfo":{"user":{"roomId":"987654"}}}}}});
+        let offline = json!({"userInfo":{"user":{"roomId":"0"}}});
+        assert_eq!(embed_profile_room_id(&live).unwrap().as_deref(), Some("987654"));
+        assert_eq!(embed_profile_room_id(&offline).unwrap(), None);
+        assert!(embed_profile_room_id(&json!({"userInfo":{"user":{}}})).is_err());
+    }
 
     #[test]
     fn profile_room_id_uses_public_user_detail_state_and_rejects_zero() {
