@@ -411,8 +411,9 @@ async fn main() -> anyhow::Result<()> {
         }
         public_sources.push(sources::SourceAdapter::RssHub(sources::RssProfileSource::new(source_http.clone(), base)));
     }
-    let poll_interval_seconds = env::var("PUBLIC_POLL_INTERVAL_SECONDS")
-        .unwrap_or_else(|_| "15".to_owned()).parse::<u64>()?.clamp(15, 3600);
+    // Fixed internal cadence: an RC2-to-V1 upgrade must not depend on Egg polling variables.
+    const PUBLIC_POLL_INTERVAL_SECONDS: u64 = 15;
+    let poll_interval_seconds = PUBLIC_POLL_INTERVAL_SECONDS;
     let public_source_count = public_sources.len();
     let public_db = db.clone();
     let public_poll_interval = Duration::from_secs(poll_interval_seconds);
