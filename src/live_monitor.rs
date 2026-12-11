@@ -168,7 +168,7 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
         .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
         .header(header::ORIGIN, base_url.as_str().trim_end_matches('/'))
         .header(header::REFERER, referer.as_str())
-        .header(header::HeaderName::from_static("sec-fetch-site"), "same-origin")
+        .header(header::HeaderName::from_static("sec-fetch-site"), "same-site")
         .header(header::HeaderName::from_static("sec-fetch-mode"), "cors")
         .header(header::HeaderName::from_static("sec-fetch-dest"), "empty")
         .send().await?;
@@ -241,7 +241,12 @@ async fn fetch_room_alive_status(client: &Client, room_id: &str) -> anyhow::Resu
         ])
         .header(header::ACCEPT, "application/json, text/plain, */*")
         .header(header::USER_AGENT, user_agent)
+        .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+        .header(header::ORIGIN, "https://www.tiktok.com")
         .header(header::REFERER, "https://www.tiktok.com/")
+        .header(header::HeaderName::from_static("sec-fetch-site"), "same-site")
+        .header(header::HeaderName::from_static("sec-fetch-mode"), "cors")
+        .header(header::HeaderName::from_static("sec-fetch-dest"), "empty")
         .send().await?;
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
         anyhow::bail!("TikTok room check is rate-limited");
