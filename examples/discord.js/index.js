@@ -117,7 +117,7 @@ client.on("interactionCreate", async (interaction) => {
         [creator.id, creator.username, interaction.user.id],
       );
       await interaction.editReply(
-        `Monitoring enabled for **@${creator.username}**. The first successful fetch creates a baseline; only later publications trigger notifications.`,
+        `Monitoring enabled for **@${creator.username}**. New videos and LIVE starts will trigger notifications.`,
       );
     } catch (error) {
       console.error("Could not add TikTok creator:", error);
@@ -217,6 +217,22 @@ app.post("/voxytok", express.raw({ type: "application/json", limit: "256kb" }), 
 
       if (video.url) embed.setURL(video.url);
       if (video.cover_image_url) embed.setImage(video.cover_image_url);
+      await channel.send({ embeds: [embed] });
+    } else if (event.event === "tiktok.live.started") {
+      const live = event.live ?? {};
+      const creator = event.creator ?? {};
+      const channel = await client.channels.fetch(process.env.DISCORD_NOTIFY_CHANNEL_ID);
+      if (!channel?.isTextBased() || !("send" in channel)) {
+        throw new Error("Configured Discord channel is not a text channel");
+      }
+
+      const username = String(creator.username ?? "creator");
+      const embed = new EmbedBuilder()
+        .setTitle(`🔴 ${username} is LIVE`)
+        .setDescription("This creator just started a TikTok LIVE.")
+        .addFields({ name: "Creator", value: `@${username}` });
+      if (live.url) embed.setURL(live.url);
+      if (live.started_at) embed.setTimestamp(new Date(live.started_at));
       await channel.send({ embeds: [embed] });
     }
 

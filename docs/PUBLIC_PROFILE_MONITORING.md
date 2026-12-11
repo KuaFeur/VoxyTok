@@ -19,7 +19,13 @@ Important limitations:
 - RSSHub's TikTok route relies on Puppeteer and also obtains its feed from TikTok's public embed page. These are separate retrieval intermediaries and caches, not independent underlying TikTok data providers. They can help with a transient route/network issue, but they cannot guarantee recovery from a TikTok-wide block or an embed-data change.
 - Public RSSHub instances are third-party infrastructure. Operators can set `RSSHUB_BASE_URLS` to instances they control; the default public instances are best-effort fallbacks, not a service-level guarantee.
 
-VoxyTok does not represent this acquisition path as an official TikTok API, a complete archive, or guaranteed real-time monitoring. A deployment that requires complete capture should use a supported, authorized data source with an explicit availability contract.
+VoxyTok targets a 15-second polling cadence for both public video discovery and LIVE status. This is a best-effort target, not a guaranteed end-to-end latency: actual detection also depends on queue backlog, source response time, creator count, TikTok visibility and rate limits. VoxyTok does not represent this acquisition path as an official TikTok API, a complete archive, or guaranteed real-time monitoring. A deployment that requires complete capture should use a supported, authorized data source with an explicit availability contract.
+
+### Capacity and queueing
+
+The 15-second value is the per-creator scheduling target, not a promise that every creator is checked every 15 seconds at every scale. The video scheduler has a global limit of 32 concurrent creator tasks. As a first-order estimate, if a creator lookup takes an average of `L` seconds and uses one source, the theoretical service capacity is approximately `32 / L` creator lookups per second. To keep up with `N` creators at a 15-second interval, the average total lookup time per creator must be below `15 × 32 / N` seconds. For example, at 1,000 creators this is 0.48 seconds per creator; sequential fallback requests, slow sources, database contention and rate limits reduce the practical capacity further. The LIVE monitor has its own concurrency pool, so it does not share these 32 video slots.
+
+The scheduler drains overdue creators in batches; when arrival demand exceeds service capacity, the queue grows and actual per-creator intervals stretch beyond 15 seconds. Operators should use the lookup-duration and publication-lag logs together with overdue-creator/backlog observations during staged load tests before choosing a supported creator count. No fixed maximum creator count is claimed until those measurements exist.
 
 ## Rate-limit and resilience policy
 
@@ -27,15 +33,15 @@ There is no honest way to promise that public TikTok endpoints or public RSSHub 
 
 Instead:
 
-- bounded global concurrency (eight creator lookups at a time);
-- configurable per-profile polling interval (five minutes by default; operator range 60-3600 seconds);
+- bounded global concurrency (up to 32 creator lookups at a time);
+- fixed 15-second per-profile polling target; no polling environment variable is required or read;
 - per-host source state and cooldowns;
 - respect `Retry-After` on HTTP 429;
 - exponential cooldown after repeated failures;
 - shared database deduplication across all sources;
 - skip sources in cooldown and fail over to the next configured retrieval path;
 - no aggressive retries after 403, 429, challenge pages or malformed responses;
-- preserve error class, latency, success/failure counters and last successful poll.
+- preserve error class, source lookup latency, publication-to-detection lag for emitted videos, success/failure counters and last successful poll.
 
 If every available path is unavailable, the creator remains monitored and retries after backoff. VoxyTok reports degraded monitoring rather than silently claiming real-time coverage.
 

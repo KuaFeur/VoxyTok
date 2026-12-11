@@ -1,6 +1,6 @@
 # Production deployment (Pelican)
 
-This runbook describes how to deploy VoxyTok on a Pelican/Wings node. It does not assume access to the production panel or host and does not perform a deployment.
+This runbook describes how to deploy VoxyTok on a Pelican/Wings node. It does not assume access to the production panel or host and does not perform a deployment. New clusters use PostgreSQL 19. Existing PostgreSQL 15 clusters are detected and migrated automatically on startup; no Egg variable or manual switch is required.
 
 ## Verified image references
 
@@ -32,8 +32,10 @@ Import [the VoxyTok Egg](../deploy/pelican/egg-voxytok.json) or update the exist
 | `POSTGRES_DB` | Keep the default `voxytok`. |
 | `POSTGRES_USER` | Keep the default `voxytok`. |
 | `POSTGRES_PORT` | Keep `5432`; it is internal only and must not be publicly allocated. |
-| `PUBLIC_POLL_INTERVAL_SECONDS` | Default `300` (5 minutes); effective range 60–3600 seconds. |
+| Video and LIVE polling | Internal 15-second target with up to 32 concurrent checks per monitor. No polling Egg variables are required. Existing obsolete polling variables are ignored. |
 | `RSSHUB_BASE_URLS` | Keep the default HTTPS fallback list unless there is a tested reason to change it. |
+
+The runtime installs PostgreSQL 19 as its default server, plus PostgreSQL 15 binaries solely to support automatic 15→19 migration. Fresh clusters are initialized directly on PostgreSQL 19. Existing PostgreSQL 15 data is never opened by PostgreSQL 19 directly: the entrypoint rejects a major-version mismatch automatically when a PostgreSQL 15 cluster is detected. The migration uses `pg_upgrade` copy mode (not hard links), checks compatibility first, and retains the original cluster as a sibling `*.pg15-backup` directory. It requires enough free disk space for a second copy of the database.
 
 The container's persistent application data directory is `/home/container/data` (or the value of `VOXYTOK_DATA_DIR`). By default it contains the embedded PostgreSQL cluster. If `POSTGRES_DATA_DIR` is explicitly set, PostgreSQL stores its cluster at that path instead. Persist and back up the actual PostgreSQL directory in either case; when using the override, that means persisting and backing up both application data and the separate PostgreSQL path if they are different. These paths must survive image changes, restarts and server reinstalls. Never use a reinstall action that clears either path.
 
@@ -43,9 +45,9 @@ The application listens on `PORT` inside the container. Pelican's allocation and
 
 1. **Record the current state.** Note the current image reference/digest, Pelican variables (store secrets securely), allocation, volume mounts and Nginx upstream.
 2. **Back up before changing the image.** Stop VoxyTok in Pelican, then take a consistent snapshot/backup of the entire persistent application data directory and the actual PostgreSQL data directory (if separate). Keep backups outside those volumes. Do not copy a live PostgreSQL data directory and assume it is consistent.
-3. **Update only the container image.** Set the image to a verified digest. Do not reinstall the Egg, recreate the server, clear files or change the persistent mounts.
+3. **Update only the container image.** Set the image to a verified digest. Do not reinstall the Egg, recreate the server, clear files or change the persistent mounts. No PostgreSQL upgrade variable is needed: the entrypoint detects an existing PostgreSQL 15 cluster automatically.
 4. **Keep configuration stable.** Preserve `API_TOKEN`, `POSTGRES_PASSWORD`, webhook settings, database name/user and `PORT`. RC2 removes OAuth credentials and drops the obsolete OAuth schema during migration. RC1 OAuth-linked rows used synthetic `tt_<open_id>` usernames; RC1 stored only the OAuth `open_id` and display name, not the public TikTok handle. The migration therefore preserves those rows as disabled history and does not poll the synthetic usernames. For each such creator you want to keep monitoring, obtain the real public TikTok username and submit it with `POST /api/v1/creators`. Enabled public-profile creators remain enabled, and public creators without a polling schedule are queued automatically. Creators already disabled after OAuth expiry also remain disabled until their public username is submitted. Do not generate new secrets as part of a routine image upgrade.
-5. **Start the server.** The entrypoint starts the embedded PostgreSQL service, then the Rust process. On startup the app runs migrations, including migration 0008, which removes OAuth-only database objects. Allow startup to finish before sending API traffic.
+5. **Start the server.** For a PostgreSQL 15 cluster, the entrypoint detects the old major version, runs `pg_upgrade --check`, performs a copy-mode upgrade and keeps the original cluster as `*.pg15-backup`. It then starts PostgreSQL 19 and the Rust service. Future starts detect PostgreSQL 19 and skip the migration. For a fresh cluster, PostgreSQL 19 is initialized directly. On startup the app runs the SQL migrations, including the RC2-to-V1 LIVE state and outbox changes. Allow startup to finish before sending API traffic.
 6. **Check readiness from the host/reverse-proxy network.** Replace `<voxytok-instance-host>` with the hostname of the instance being deployed:
 
    ```bash
@@ -64,7 +66,7 @@ The application listens on `PORT` inside the container. Pelican's allocation and
 
    Replace the placeholder with the URL of this same VoxyTok instance. Expect HTTP 200 and a JSON array. Do not paste the token into tickets, chat or command output.
 8. **Check application logs and webhook delivery.** Confirm there are no migration, PostgreSQL, permission or webhook errors. If a webhook is configured, verify receipt and HMAC signature at the bot before adding more creators.
-9. **Keep the pre-upgrade backup** until the service has remained healthy and the bot has successfully processed a real event.
+9. **Keep both backups**: the external pre-upgrade snapshot and the retained `*.pg15-backup` cluster. Do not delete either until readiness, API access and webhook delivery have been verified over a suitable observation period.
 
 ## Rollback
 
@@ -74,6 +76,8 @@ The application listens on `PORT` inside the container. Pelican's allocation and
 4. Restore the complete pre-upgrade application and database backups to their original persistent paths, with ownership/permissions appropriate for the Pelican container UID.
 5. Set the previous container image digest/reference and start the server.
 6. Recheck `/readyz`, authenticated `/api/v1/creators`, logs and webhook delivery.
+
+For a PostgreSQL 15→19 upgrade, the retained sibling cluster is also a rollback source. With the server stopped, preserve the current PostgreSQL 19 directory for diagnosis, move it aside, then rename the retained `*.pg15-backup` directory back to the original `PGDATA` path and restore the previous RC2 image digest. No upgrade switch is required. This rolls the database back to the exact pre-upgrade state and therefore discards database changes made after the migration; reconcile those separately before completing rollback. The backup directory is a sibling of the configured `POSTGRES_DATA_DIR`, not necessarily under the default data path.
 
 Restore the matching database backup when rolling back the binary. Do not downgrade the image while leaving a database that may have been changed by a newer migration unless that compatibility has been explicitly verified.
 
@@ -89,11 +93,12 @@ Restore the matching database backup when rolling back the binary. Do not downgr
 - [ ] Keep PostgreSQL private; do not publish port 5432.
 - [ ] Confirm Nginx terminates HTTPS and proxies to the actual Wings allocation.
 - [ ] Back up persistent data before the first start/upgrade.
+- [ ] For an existing PostgreSQL 15 cluster, the automatic migration starts on the first new-image boot. Take a full external backup before starting.
 - [ ] Verify `/readyz` and authenticated API access.
 
 ## Operational notes
 
 - The first successful profile fetch establishes a baseline; historical videos are not replayed as new notifications.
 - Public TikTok retrieval is best-effort. Rate limits, upstream changes and temporary source outages can delay detection.
-- The default polling interval is five minutes; it is not a real-time guarantee.
+- Video and LIVE monitors target a 15-second polling cadence. This is best-effort, not a real-time guarantee; queue backlog, source latency and TikTok rate limits can increase detection time.
 - Keep the persistent PostgreSQL directory and its backups private. It contains application state and may contain legacy OAuth data if that feature was previously used.

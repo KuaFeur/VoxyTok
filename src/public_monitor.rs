@@ -102,6 +102,7 @@ fn should_emit(first_sync: bool, monitoring_started_at: Option<&DateTime<Utc>>, 
 async fn ingest_profile(db: &PgPool, creator: &DueCreator, profile: PublicProfile, source_key: &str, poll_interval: Duration) -> anyhow::Result<usize> {
     let first_sync = creator.last_successful_poll_at.is_none();
     let mut inserted = 0usize;
+    let mut emitted = Vec::new();
     let mut tx = db.begin().await?;
     for video in profile.videos {
         let payload = json!({
@@ -130,15 +131,27 @@ async fn ingest_profile(db: &PgPool, creator: &DueCreator, profile: PublicProfil
         if let Some(video_id) = video_id
             && should_emit(first_sync, creator.monitoring_started_at.as_ref(), video.published_at.as_ref())
         {
+            let publication_lag_seconds = video.published_at.as_ref()
+                .map(|published| (Utc::now() - published.to_owned()).num_seconds().max(0));
             sqlx::query("INSERT INTO deliveries (id,video_id) VALUES ($1,$2)")
                 .bind(Uuid::new_v4()).bind(video_id).execute(&mut *tx).await?;
+            emitted.push((video.id.clone(), publication_lag_seconds));
             inserted += 1;
         }
     }
     tx.commit().await?;
+    for (video_id, publication_lag_seconds) in emitted {
+        tracing::info!(
+            creator = %creator.username,
+            %video_id,
+            source = %source_key,
+            publication_lag_seconds = ?publication_lag_seconds,
+            "TikTok video publication detected and queued"
+        );
+    }
     let mut rng = OsRng;
-    let jitter_seconds = (rng.next_u32() % 61) as i64;
-    let next_poll_seconds = poll_interval.as_secs().max(60) as i64 + jitter_seconds;
+    let jitter_seconds = (rng.next_u32() % 4) as i64;
+    let next_poll_seconds = poll_interval.as_secs().max(15) as i64 + (jitter_seconds % 4);
     let Some(lease_until) = creator.poll_lease_until else {
         anyhow::bail!("claimed creator poll has no lease deadline");
     };
@@ -154,6 +167,7 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
     let Some(creator) = sqlx::query_as::<_, DueCreator>(
         "UPDATE creators SET poll_lease_until=NOW()+INTERVAL '2 minutes' WHERE id=$1 AND enabled=TRUE AND next_poll_at<=NOW() AND (poll_lease_until IS NULL OR poll_lease_until<NOW()) RETURNING id,username,display_name,last_successful_poll_at,monitoring_started_at,poll_lease_until,poll_failures"
     ).bind(creator.id).fetch_optional(db).await? else { return Ok(()); };
+    let poll_started = std::time::Instant::now();
     let mut last_error = None;
     let mut empty_feed_candidate: Option<(PublicProfile, String)> = None;
     for source in sources {
@@ -173,7 +187,7 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
                     continue;
                 }
                 let count = ingest_profile(db, &creator, profile, &source_key, poll_interval).await?;
-                tracing::info!(creator=%creator.username, source=%source_key, new_videos=count, first_sync=creator.last_successful_poll_at.is_none(), "public TikTok profile synchronized");
+                tracing::info!(creator=%creator.username, source=%source_key, new_videos=count, lookup_duration_ms=poll_started.elapsed().as_millis() as u64, first_sync=creator.last_successful_poll_at.is_none(), "public TikTok profile synchronized");
                 return Ok(());
             }
             Err(error) => {
@@ -187,7 +201,7 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
     }
     if let Some((profile, source_key)) = empty_feed_candidate {
         let count = ingest_profile(db, &creator, profile, &source_key, poll_interval).await?;
-        tracing::info!(creator=%creator.username, source=%source_key, new_videos=count, "public profile synchronized from an empty fallback feed");
+        tracing::info!(creator=%creator.username, source=%source_key, new_videos=count, lookup_duration_ms=poll_started.elapsed().as_millis() as u64, "public profile synchronized from an empty fallback feed");
         return Ok(());
     }
     let message = last_error.unwrap_or_else(|| "all configured sources are in cooldown".to_owned());
@@ -208,15 +222,21 @@ pub async fn run(db: PgPool, sources: Vec<SourceAdapter>, poll_interval: Duratio
         tracing::error!("public profile monitor has no acquisition sources; creator monitoring is disabled");
         return;
     }
+    tracing::info!(
+        poll_interval_seconds = poll_interval.as_secs().max(15),
+        max_concurrent_checks = 32,
+        source_count = sources.len(),
+        "TikTok public video monitor configured"
+    );
     let sources = Arc::new(sources);
-    let mut ticker = tokio::time::interval(Duration::from_secs(5));
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
     let mut tasks: JoinSet<(Uuid, anyhow::Result<()>)> = JoinSet::new();
     let mut running_ids = HashSet::new();
 
     loop {
         tokio::select! {
             _ = ticker.tick() => {
-                if tasks.len() >= 8 {
+                if tasks.len() >= 32 {
                     continue;
                 }
                 let active_ids = running_ids.iter().copied().collect::<Vec<_>>();
@@ -227,7 +247,7 @@ pub async fn run(db: PgPool, sources: Vec<SourceAdapter>, poll_interval: Duratio
                 match due {
                     Ok(creators) => {
                         for creator in creators {
-                            if tasks.len() >= 8 {
+                            if tasks.len() >= 32 {
                                 break;
                             }
                             let creator_id = creator.id;

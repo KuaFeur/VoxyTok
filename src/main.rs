@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 mod sources;
 mod public_monitor;
+mod live_monitor;
 
 type HmacSha256 = Hmac<Sha256>;
 #[derive(Clone)]
@@ -259,11 +260,16 @@ async fn ingest_event(
 
 async fn list_events(State(state): State<AppState>) -> Result<Json<Vec<Value>>, StatusCode> {
     let rows = sqlx::query_scalar::<_, Value>(
-        "SELECT jsonb_build_object('video_id',v.id,'creator_id',v.creator_id,
-         'platform_video_id',v.platform_video_id,'payload',v.payload,'published_at',v.published_at,
-         'detected_at',v.detected_at,'delivery',jsonb_build_object('id',d.id,'status',d.status,
+        "SELECT jsonb_build_object('event_id',d.id,'event_type',COALESCE(d.event_payload->>'event',v.payload->>'event'),
+         'creator_id',COALESCE(v.creator_id,le.creator_id),'video_id',v.id,'live_event_id',le.id,
+         'platform_video_id',v.platform_video_id,'platform_room_id',le.platform_room_id,
+         'payload',COALESCE(d.event_payload,v.payload),'published_at',v.published_at,
+         'detected_at',COALESCE(v.detected_at,le.detected_at,d.created_at),
+         'delivery',jsonb_build_object('id',d.id,'status',d.status,
          'attempts',d.attempts,'last_error',d.last_error,'delivered_at',d.delivered_at))
-         FROM videos v JOIN deliveries d ON d.video_id=v.id ORDER BY v.detected_at DESC LIMIT 100",
+         FROM deliveries d LEFT JOIN videos v ON d.video_id=v.id
+         LEFT JOIN live_events le ON d.live_event_id=le.id
+         ORDER BY d.created_at DESC LIMIT 100",
     ).fetch_all(&state.db).await
         .map_err(|error| { tracing::error!(%error, "could not list events"); StatusCode::INTERNAL_SERVER_ERROR })?;
     Ok(Json(rows))
@@ -283,12 +289,16 @@ async fn retry_delivery(State(state): State<AppState>, Path(id): Path<Uuid>) -> 
 async fn claim_delivery(db: &PgPool) -> anyhow::Result<Option<ClaimedDelivery>> {
     sqlx::query("UPDATE deliveries SET status='retry',next_attempt_at=NOW(),processing_started_at=NULL,last_error=COALESCE(last_error,'Recovered stale processing delivery') WHERE status='processing' AND processing_started_at < NOW()-INTERVAL '5 minutes'").execute(db).await?;
     Ok(sqlx::query_as::<_, ClaimedDelivery>(
-        "WITH candidate AS (SELECT id FROM deliveries WHERE status IN ('pending','retry')
-         AND next_attempt_at<=NOW() ORDER BY next_attempt_at,created_at
-         FOR UPDATE SKIP LOCKED LIMIT 1)
+        "WITH candidate AS (
+            SELECT d.id, COALESCE(d.event_payload, v.payload) AS payload
+            FROM deliveries d LEFT JOIN videos v ON v.id = d.video_id
+            WHERE d.status IN ('pending','retry') AND d.next_attempt_at <= NOW()
+            ORDER BY d.next_attempt_at, d.created_at
+            FOR UPDATE OF d SKIP LOCKED LIMIT 1
+         )
          UPDATE deliveries d SET status='processing',attempts=d.attempts+1,processing_started_at=NOW()
-         FROM candidate c,videos v WHERE d.id=c.id AND v.id=d.video_id
-         RETURNING d.id,d.attempts,v.payload",
+         FROM candidate c WHERE d.id=c.id
+         RETURNING d.id,d.attempts,c.payload",
     ).fetch_optional(db).await?)
 }
 
@@ -357,6 +367,7 @@ async fn main() -> anyhow::Result<()> {
         sqlx::raw_sql(include_str!("../migrations/0006_public_profile_sources.sql")).execute(&mut *migration_connection).await?;
         sqlx::raw_sql(include_str!("../migrations/0007_shared_source_cooldowns.sql")).execute(&mut *migration_connection).await?;
         sqlx::raw_sql(include_str!("../migrations/0008_remove_tiktok_oauth.sql")).execute(&mut *migration_connection).await?;
+        sqlx::raw_sql(include_str!("../migrations/0009_live_events.sql")).execute(&mut *migration_connection).await?;
         Ok(())
     }.await;
     let unlock_result = sqlx::query("SELECT pg_advisory_unlock($1)")
@@ -379,7 +390,7 @@ async fn main() -> anyhow::Result<()> {
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("VoxyTok/1.0.0-rc.2 (+https://github.com/KuaFeur/VoxyTok)")
+        .user_agent("VoxyTok/1.0.0-dev (+https://github.com/KuaFeur/VoxyTok)")
         .build()?;
     let source_http=Client::builder()
         .connect_timeout(Duration::from_secs(5))
@@ -387,7 +398,7 @@ async fn main() -> anyhow::Result<()> {
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("VoxyTok/1.0.0-rc.2 (+https://github.com/KuaFeur/VoxyTok)")
+        .user_agent("VoxyTok/1.0.0-dev (+https://github.com/KuaFeur/VoxyTok)")
         .build()?;
     let mut public_sources: Vec<sources::SourceAdapter> = Vec::new();
     public_sources.push(sources::SourceAdapter::TikTokPublicProfile(sources::TikTokPublicProfileSource::new(source_http.clone())));
@@ -400,8 +411,9 @@ async fn main() -> anyhow::Result<()> {
         }
         public_sources.push(sources::SourceAdapter::RssHub(sources::RssProfileSource::new(source_http.clone(), base)));
     }
-    let poll_interval_seconds = env::var("PUBLIC_POLL_INTERVAL_SECONDS")
-        .unwrap_or_else(|_| "300".to_owned()).parse::<u64>()?.clamp(60, 3600);
+    // Fixed internal cadence: an RC2-to-V1 upgrade must not depend on Egg polling variables.
+    const PUBLIC_POLL_INTERVAL_SECONDS: u64 = 15;
+    let poll_interval_seconds = PUBLIC_POLL_INTERVAL_SECONDS;
     let public_source_count = public_sources.len();
     let public_db = db.clone();
     let public_poll_interval = Duration::from_secs(poll_interval_seconds);
@@ -411,6 +423,30 @@ async fn main() -> anyhow::Result<()> {
     };
     tokio::spawn(dispatch_loop(state.clone()));
     tokio::spawn(public_monitor::run(public_db, public_sources, public_poll_interval));
+    // LIVE monitoring is tuned internally; RC2 users must not add Egg variables.
+    const LIVE_POLL_INTERVAL_SECONDS: u64 = 15;
+    const LIVE_MAX_CONCURRENT_CHECKS: usize = 32;
+    let live_poll_interval_seconds = LIVE_POLL_INTERVAL_SECONDS;
+    let live_max_concurrent_checks = LIVE_MAX_CONCURRENT_CHECKS;
+    tracing::info!(
+        poll_interval_seconds = live_poll_interval_seconds,
+        max_concurrent_checks = live_max_concurrent_checks,
+        "TikTok LIVE monitor configured"
+    );
+    tokio::spawn(live_monitor::run(
+        state.db.clone(),
+        Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .build()?,
+        Duration::from_secs(live_poll_interval_seconds),
+        live_max_concurrent_checks,
+        Url::parse("https://www.tiktok.com")?,
+    ));
 
     let protected=Router::new()
         .route("/creators",post(create_creator).get(list_creators))
@@ -436,6 +472,23 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    async fn mock_live_status(State(requests): State<Arc<AtomicUsize>>) -> Json<Value> {
+        requests.fetch_add(1, Ordering::Relaxed);
+        Json(json!({
+            "statusCode": 0,
+            "data": { "liveRoom": { "status": 4 } }
+        }))
+    }
+
+    async fn mock_empty_rss(State(requests): State<Arc<AtomicUsize>>) -> &'static str {
+        requests.fetch_add(1, Ordering::Relaxed);
+        "<rss version=\"2.0\"><channel><title>mock</title></channel></rss>"
+    }
 
     #[tokio::test]
     async fn postgres_publication_outbox_is_idempotent() {
@@ -481,6 +534,9 @@ mod tests {
         // Re-running the worker migration must not rebuild the due index.
         sqlx::raw_sql(include_str!("../migrations/0004_worker_reliability.sql")).execute(&db).await.unwrap();
         sqlx::raw_sql(include_str!("../migrations/0008_remove_tiktok_oauth.sql")).execute(&db).await.unwrap();
+        sqlx::raw_sql(include_str!("../migrations/0009_live_events.sql")).execute(&db).await.unwrap();
+        // Startup applies SQL migrations on every boot; the LIVE migration must be idempotent.
+        sqlx::raw_sql(include_str!("../migrations/0009_live_events.sql")).execute(&db).await.unwrap();
 
         let (legacy_enabled, legacy_schedule, legacy_error):(bool,Option<DateTime<Utc>>,Option<String>) = sqlx::query_as(
             "SELECT enabled,next_poll_at,last_error FROM creators WHERE id=$1",
@@ -617,7 +673,123 @@ mod tests {
         let manually_reclaimed = claim_delivery(&db).await.unwrap().unwrap();
         assert_eq!(manually_reclaimed.id, delivery_id);
         assert_eq!(manually_reclaimed.attempts, 1);
+
+        // LIVE start events use the same durable webhook outbox without a video row.
+        let live_room_id = format!("live_{}", Uuid::new_v4().simple());
+        let live_event_id = Uuid::new_v4();
+        let live_payload = json!({
+            "event": "tiktok.live.started",
+            "creator": {"id": creator_id, "username": username},
+            "live": {"id": live_room_id}
+        });
+        sqlx::query("INSERT INTO live_events (id,creator_id,platform_room_id,payload) VALUES ($1,$2,$3,$4)")
+            .bind(live_event_id).bind(creator_id).bind(&live_room_id).bind(&live_payload)
+            .execute(&db).await.unwrap();
+        let duplicate_live = sqlx::query(
+            "INSERT INTO live_events (id,creator_id,platform_room_id,payload) VALUES ($1,$2,$3,$4)
+             ON CONFLICT (creator_id,platform_room_id) DO NOTHING",
+        ).bind(Uuid::new_v4()).bind(creator_id).bind(&live_room_id).bind(&live_payload)
+            .execute(&db).await.unwrap();
+        assert_eq!(duplicate_live.rows_affected(), 0, "one LIVE room must produce one event");
+        sqlx::query("INSERT INTO deliveries (id,event_payload,live_event_id) VALUES ($1,$2,$3)")
+            .bind(live_event_id).bind(&live_payload).bind(live_event_id).execute(&db).await.unwrap();
+        let listed_live_event: Value = sqlx::query_scalar(
+            "SELECT jsonb_build_object('event_type',COALESCE(d.event_payload->>'event',v.payload->>'event'),
+             'creator_id',COALESCE(v.creator_id,le.creator_id),'live_event_id',le.id,
+             'platform_room_id',le.platform_room_id,'detected_at',COALESCE(v.detected_at,le.detected_at,d.created_at))
+             FROM deliveries d LEFT JOIN videos v ON d.video_id=v.id
+             LEFT JOIN live_events le ON d.live_event_id=le.id WHERE d.id=$1",
+        ).bind(live_event_id).fetch_one(&db).await.unwrap();
+        assert_eq!(listed_live_event["event_type"], "tiktok.live.started");
+        assert_eq!(listed_live_event["creator_id"], creator_id.to_string());
+        assert_eq!(listed_live_event["platform_room_id"], live_room_id);
+        assert!(listed_live_event["detected_at"].is_string());
+        let live_delivery = claim_delivery(&db).await.unwrap().unwrap();
+        assert_eq!(live_delivery.id, live_event_id);
+        assert_eq!(live_delivery.payload["event"], "tiktok.live.started");
         sqlx::query("DELETE FROM creators WHERE id=$1").bind(creator_id).execute(&db).await.unwrap();
+        let orphaned_live_deliveries: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM deliveries WHERE live_event_id=$1",
+        ).bind(live_event_id).fetch_one(&db).await.unwrap();
+        assert_eq!(orphaned_live_deliveries, 0, "deleting a creator must cancel its pending LIVE delivery");
+
+        // Exercise immediate scheduler refill against a local mock endpoint.
+        // This verifies queue throughput without generating requests to TikTok.
+        let load_prefix = format!("live_load_{}_", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO creators (id, username, enabled)
+             SELECT gen_random_uuid(), $1 || g::text, TRUE FROM generate_series(1, 250) AS g",
+        ).bind(&load_prefix).execute(&db).await.unwrap();
+        let mock_requests = Arc::new(AtomicUsize::new(0));
+        let mock_app = Router::new()
+            .route("/api-live/user/room/", get(mock_live_status))
+            .route("/{*path}", get(mock_empty_rss))
+            .with_state(mock_requests.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_address = listener.local_addr().unwrap();
+        let mock_server = tokio::spawn(async move {
+            axum::serve(listener, mock_app).await.unwrap();
+        });
+        let mock_client = Client::builder()
+            .connect_timeout(Duration::from_secs(1))
+            .timeout(Duration::from_secs(2))
+            .build().unwrap();
+        let mock_base_url = Url::parse(&format!("http://{mock_address}")).unwrap();
+        let scheduler = tokio::spawn(live_monitor::run(
+            db.clone(),
+            mock_client,
+            Duration::from_secs(300),
+            32,
+            mock_base_url.clone(),
+        ));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        scheduler.abort();
+        let _ = scheduler.await;
+        let checked_creators: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM creator_live_states s
+             JOIN creators c ON c.id=s.creator_id
+             WHERE c.username LIKE $1 || '%' AND s.last_checked_at IS NOT NULL",
+        ).bind(&load_prefix).fetch_one(&db).await.unwrap();
+        assert!(mock_requests.load(Ordering::Relaxed) > 32,
+            "scheduler should refill slots immediately after completed checks");
+        assert!(checked_creators > 32,
+            "LIVE scheduler should process more than its initial concurrency batch");
+
+        // Exercise the public-video scheduler against a local RSSHub-compatible
+        // endpoint. This proves it also refills its 32 slots as checks finish.
+        mock_requests.store(0, Ordering::Relaxed);
+        let video_load_prefix = format!("video_load_{}_", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO creators (id, username, enabled, monitoring_started_at, next_poll_at)
+             SELECT gen_random_uuid(), $1 || g::text, TRUE, NOW(), NOW()
+             FROM generate_series(1, 250) AS g"
+        ).bind(&video_load_prefix).execute(&db).await.unwrap();
+
+        let rss_client = Client::builder()
+            .connect_timeout(Duration::from_secs(1))
+            .timeout(Duration::from_secs(2))
+            .build().unwrap();
+        let rss_source = sources::RssProfileSource::new(rss_client, mock_base_url.clone());
+        let video_scheduler = tokio::spawn(public_monitor::run(
+            db.clone(),
+            vec![sources::SourceAdapter::RssHub(rss_source)],
+            Duration::from_secs(300),
+        ));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        video_scheduler.abort();
+        let _ = video_scheduler.await;
+        mock_server.abort();
+
+        let video_requests = mock_requests.load(Ordering::Relaxed);
+        let synchronized_creators: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM creators
+             WHERE username LIKE $1 || '%' AND last_successful_poll_at IS NOT NULL"
+        ).bind(&video_load_prefix).fetch_one(&db).await.unwrap();
+        assert!(video_requests > 32,
+            "video scheduler should refill slots immediately after completed checks; requests={video_requests}");
+        assert!(synchronized_creators > 32,
+            "video scheduler should process more than its initial concurrency batch; synchronized={synchronized_creators}");
+
         db.close().await;
     }
 

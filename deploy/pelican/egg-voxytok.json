@@ -1,5 +1,5 @@
 {
-  "_comment": "VoxyTok RC2 - one isolated instance for one bot/application, embedded PostgreSQL and public profile monitoring",
+  "_comment": "VoxyTok V1.0.0 - one isolated instance for one bot/application, embedded PostgreSQL and public profile monitoring",
   "meta": {
     "version": "PTDL_v2",
     "update_url": null
@@ -7,7 +7,7 @@
   "exported_at": "2026-11-24T00:00:00+00:00",
   "name": "VoxyTok",
   "author": "Kua <https://github.com/KuaFeur>",
-  "description": "VoxyTok 1.0.0-rc.2 — public TikTok profile monitoring by username. One isolated instance for one bot/application, multi-source polling and embedded PostgreSQL. TikTok OAuth has been removed completely.",
+  "description": "VoxyTok 1.0.0 — public TikTok video and LIVE-start monitoring by username. Embedded PostgreSQL 19, with automatic PostgreSQL 15 to 19 copy-mode migration that retains the original cluster. TikTok OAuth has been removed completely.",
   "features": null,
   "docker_images": {
     "ghcr.io/kuafeur/voxytok:latest": "ghcr.io/kuafeur/voxytok:latest"
@@ -117,16 +117,6 @@
       "user_editable": true,
       "rules": "required|string|min:32|max:256",
       "field_type": "password"
-    },
-    {
-      "name": "Public profile polling interval (seconds)",
-      "description": "Default is 300 seconds (5 minutes). Allowed range: 60-3600. Eight concurrent creator lookups; best-effort polling.",
-      "env_variable": "PUBLIC_POLL_INTERVAL_SECONDS",
-      "default_value": "300",
-      "user_viewable": false,
-      "user_editable": true,
-      "rules": "required|integer|between:60,3600",
-      "field_type": "text"
     },
     {
       "name": "RSSHub fallback sources",

@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: VoxyTok API
-  version: 1.0.0-rc.2
+  version: 1.0.0
   description: >
-    Self-hosted TikTok public-profile monitoring gateway. One deployment belongs to one consuming bot or application. Add creators by public username; no creator OAuth is required. Management routes use a bearer API token.
+    Self-hosted TikTok video and LIVE-start monitoring gateway. One deployment belongs to one consuming bot or application. Add creators by public username; no creator OAuth is required. Management routes use a bearer API token. Outbound webhooks support tiktok.video.published and tiktok.live.started; video payloads remain unchanged.
 servers:
   - url: https://voxytok.example.com
 security:
@@ -84,8 +84,6 @@ paths:
       responses:
         "204": { description: Creator deleted }
         "404": { description: Creator not found }
-        "502": { description: "TikTok token revocation failed; creator data was retained" }
-        "503": { description: "TikTok credentials are required to revoke this creator" }
   /api/v1/events:
     get:
       summary: List recent events and delivery states
@@ -195,3 +193,51 @@ components:
         duplicate: { type: boolean }
         video_id: { type: string, format: uuid }
         delivery_id: { type: [string, "null"], format: uuid }
+    WebhookEvent:
+      oneOf:
+        - $ref: "#/components/schemas/VideoPublishedEvent"
+        - $ref: "#/components/schemas/LiveStartedEvent"
+    VideoPublishedEvent:
+      type: object
+      required: [event, creator, video]
+      properties:
+        event: { type: string, const: tiktok.video.published }
+        provider: { type: string }
+        creator:
+          type: object
+          required: [id, username]
+          properties:
+            id: { type: string, format: uuid }
+            username: { type: string }
+            display_name: { type: [string, "null"] }
+        video:
+          type: object
+          required: [id, url]
+          properties:
+            id: { type: string }
+            title: { type: [string, "null"] }
+            description: { type: [string, "null"] }
+            duration: { type: [integer, "null"] }
+            cover_image_url: { type: [string, "null"], format: uri }
+            url: { type: string, format: uri }
+            embed_url: { type: [string, "null"], format: uri }
+            published_at: { type: [string, "null"], format: date-time }
+    LiveStartedEvent:
+      type: object
+      required: [event, creator, live]
+      properties:
+        event: { type: string, const: tiktok.live.started }
+        provider: { type: string, const: tiktok_live_public_status }
+        creator:
+          type: object
+          required: [id, username]
+          properties:
+            id: { type: string, format: uuid }
+            username: { type: string }
+        live:
+          type: object
+          required: [id, url]
+          properties:
+            id: { type: string }
+            url: { type: string, format: uri }
+            started_at: { type: [string, "null"], format: date-time }

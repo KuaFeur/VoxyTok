@@ -47,7 +47,7 @@ Response (HTTP 201):
 }
 ```
 
-The first successful lookup establishes a baseline and does not replay old videos. New videos discovered by later lookups are inserted into the durable event outbox.
+The first successful video lookup establishes a baseline and does not replay old videos. LIVE monitoring has a separate baseline: if the creator is already live on the first successful LIVE check, VoxyTok records the current room without sending a start notification. Later video discoveries and observed LIVE starts are inserted into the durable event outbox.
 
 ### `GET /api/v1/creators`
 
@@ -126,6 +126,30 @@ For a new publication, VoxyTok sends:
 }
 ```
 
+### LIVE start notification
+
+When the public LIVE status monitor observes an offline-to-live transition, or a different room ID while the previous room was live, VoxyTok sends one separate event:
+
+```json
+{
+  "event": "tiktok.live.started",
+  "provider": "tiktok_live_public_status",
+  "creator": {
+    "id": "CREATOR_UUID",
+    "username": "creator"
+  },
+  "live": {
+    "id": "LIVE_ROOM_ID",
+    "url": "https://www.tiktok.com/@creator/live",
+    "started_at": "2026-12-11T14:30:00Z"
+  }
+}
+```
+
+Only the start of a LIVE is emitted. VoxyTok does not send LIVE-ended notifications, chat messages, gifts, likes or viewer-count events. The first successful LIVE check is a silent baseline, so adding a creator who is already live does not generate a false start notification. The LIVE event uses the same webhook URL, HMAC signature, retry policy and idempotency header as video events. Its `Idempotency-Key` is stable for that LIVE room.
+
+Existing `tiktok.video.published` payloads are unchanged. A consumer that does not handle `tiktok.live.started` must safely acknowledge the validated webhook with 2xx after ignoring the unsupported event; returning non-2xx causes retries.
+
 Headers:
 - `Idempotency-Key`: stable delivery UUID.
 - `X-VoxyTok-Signature`: `sha256=<hex>` when `WEBHOOK_SECRET` is configured.
@@ -144,4 +168,4 @@ The initial retrieval paths are:
 
 The scheduler applies source-specific cooldowns, honors `Retry-After`, backs off after failures and skips sources in cooldown. It never claims that any public source is unlimited or guaranteed. A TikTok challenge, profile privacy change or upstream outage can delay detection.
 
-Default polling interval is five minutes (configurable by the operator between 60 and 3600 seconds). This is best-effort polling, not a guaranteed real-time push feed.
+V1.0.0 targets a 15-second polling cadence for both video publications and LIVE starts, with up to 32 concurrent creator checks per monitor. Both schedulers revisit their due queues every second. These are internal defaults: no polling environment variables are required or read, and RC2 users do not need to add or edit Egg variables. Actual detection latency also depends on queue backlog, TikTok visibility, source response time and rate limits; 15 seconds is not an end-to-end guarantee.

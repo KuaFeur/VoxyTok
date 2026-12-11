@@ -1,9 +1,9 @@
 [package]
 name = "voxytok"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 edition = "2024"
 license = "Apache-2.0"
-description = "Self-hosted TikTok publication event gateway"
+description = "Self-hosted TikTok video and LIVE-start event gateway"
 repository = "https://github.com/KuaFeur/VoxyTok"
 
 [dependencies]

@@ -2,12 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, V1.0.0]
   pull_request:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 # CI executes repository code, including build scripts and tests. It needs no write access.
@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:19
         env:
           POSTGRES_USER: voxytok
           POSTGRES_PASSWORD: voxytok_ci_password
@@ -47,7 +47,7 @@ jobs:
       - name: Validate Pelican egg JSON
         run: python -m json.tool deploy/pelican/egg-voxytok.json >/dev/null
       - name: Validate shell entrypoint syntax
-        run: bash -n docker/entrypoint.sh
+        run: bash -n docker/entrypoint.sh && bash -n docker/upgrade-postgres-15-to-19.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -67,6 +67,7 @@ jobs:
     name: Container build and smoke test
     needs: rust
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -76,8 +77,7 @@ jobs:
           push: false
           load: true
           tags: voxytok:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=voxytok-${{ github.ref_name }}-${{ github.event_name }}
 
       - name: Smoke-test embedded PostgreSQL and HTTP API
         run: |
@@ -100,6 +100,8 @@ jobs:
             fi
             sleep 2
           done
+          docker logs voxytok-ci 2>&1 | grep -q "Using embedded PostgreSQL 19"
+          docker exec voxytok-ci bash -lc 'mkdir -p /tmp/voxytok-data-test/postgres /tmp/voxytok-data-test/old-socket /tmp/voxytok-data-test/new-socket && chown -R postgres:postgres /tmp/voxytok-data-test && gosu postgres /usr/lib/postgresql/15/bin/initdb -D /tmp/voxytok-data-test/postgres --username=postgres --encoding=UTF8 --auth-local=trust --auth-host=trust >/dev/null && gosu postgres /usr/lib/postgresql/15/bin/pg_ctl -D /tmp/voxytok-data-test/postgres -o "-c listen_addresses=127.0.0.1 -c unix_socket_directories=/tmp/voxytok-data-test/old-socket -c port=55432" -w start >/dev/null && gosu postgres /usr/lib/postgresql/15/bin/createdb -h /tmp/voxytok-data-test/old-socket -p 55432 -U postgres voxytok_upgrade_test && gosu postgres /usr/lib/postgresql/15/bin/psql -h /tmp/voxytok-data-test/old-socket -p 55432 -U postgres -d voxytok_upgrade_test -v ON_ERROR_STOP=1 -c "CREATE TABLE migration_probe (value text); INSERT INTO migration_probe VALUES (chr(112)||chr(114)||chr(101)||chr(115)||chr(101)||chr(114)||chr(118)||chr(101)||chr(100));" >/dev/null && gosu postgres /usr/lib/postgresql/15/bin/pg_ctl -D /tmp/voxytok-data-test/postgres -m fast -w stop >/dev/null && /usr/local/bin/voxytok-upgrade-postgres-15-to-19 /tmp/voxytok-data-test/postgres /tmp/voxytok-data-test && test "$(cat /tmp/voxytok-data-test/postgres/PG_VERSION)" = 19 && test "$(cat /tmp/voxytok-data-test/postgres.pg15-backup/PG_VERSION)" = 15 && gosu postgres /usr/lib/postgresql/19/bin/pg_ctl -D /tmp/voxytok-data-test/postgres -o "-c listen_addresses=127.0.0.1 -c unix_socket_directories=/tmp/voxytok-data-test/new-socket -c port=55433" -w start >/dev/null && test "$(gosu postgres /usr/lib/postgresql/19/bin/psql -h /tmp/voxytok-data-test/new-socket -p 55433 -U postgres -d voxytok_upgrade_test -tAc "SELECT value FROM migration_probe")" = preserved && gosu postgres /usr/lib/postgresql/19/bin/pg_ctl -D /tmp/voxytok-data-test/postgres -m fast -w stop >/dev/null'
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/api/v1/creators)" = "401"
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/oauth/tiktok/callback)" = "404"
           curl --silent --fail http://127.0.0.1:8080/healthz | python3 -c 'import json,sys; data=json.load(sys.stdin); assert "tiktok_provider_configured" not in data'
