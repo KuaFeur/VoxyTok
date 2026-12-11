@@ -208,10 +208,10 @@ impl TikTokProfilePageSource {
         let mut ids = user_post.and_then(|value| value.get("list")).and_then(Value::as_array)
             .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
             .unwrap_or_default();
-        if ids.is_empty() {
-            if let Some(items) = state.as_ref().and_then(|value| find_value(value, "videoList").or_else(|| find_value(value, "itemList"))).and_then(Value::as_array) {
-                ids.extend(items.iter().filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned)));
-            }
+        if ids.is_empty()
+            && let Some(items) = state.as_ref().and_then(|value| find_value(value, "videoList").or_else(|| find_value(value, "itemList"))).and_then(Value::as_array)
+        {
+            ids.extend(items.iter().filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned)));
         }
         if ids.is_empty() { ids = extract_profile_video_ids(html, &canonical_username); }
 
