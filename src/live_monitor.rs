@@ -478,6 +478,9 @@ async fn fetch_live_status(
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok LIVE page fallback timed out after 5 seconds"))) {
                 Ok(status) => Ok(LiveStatusCheck { status, shared_cooldown: None }),
                 Err(page_error) => {
+                    if webcast_cooling_down {
+                        return Err(anyhow::anyhow!("LIVE API failed ({api_error}); LIVE page fallback failed ({page_error}); public profile room verification skipped while webcast.tiktok.com is cooling down"));
+                    }
                     tracing::debug!(creator = %username, %page_error, "TikTok LIVE page unavailable; trying public profile room state");
                     match tokio::time::timeout(Duration::from_secs(3), fetch_profile_room_status(client, username, base_url)).await
                         .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok profile fallback timed out after 3 seconds"))) {
