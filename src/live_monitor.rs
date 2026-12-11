@@ -400,6 +400,7 @@ async fn fetch_embed_room_status(
     client: &Client,
     username: &str,
     base_url: &Url,
+    require_started_at: bool,
 ) -> anyhow::Result<LiveStatus> {
     let embed_url = base_url.join(&format!("/embed/@{username}"))?;
     let response = client.get(embed_url)
@@ -431,18 +432,15 @@ async fn fetch_embed_room_status(
     let Some(room_id) = embed_profile_room_id(&state)? else {
         return Ok(LiveStatus { is_live: false, room_id: None, started_at: None });
     };
-    match tokio::time::timeout(Duration::from_secs(2), fetch_room_alive_status(client, &room_id)).await {
-        Ok(Ok(true)) => Ok(LiveStatus { is_live: true, room_id: Some(room_id), started_at: None }),
-        Ok(Ok(false)) => Ok(LiveStatus { is_live: false, room_id: None, started_at: None }),
-        Ok(Err(error)) => Err(error.context("TikTok embed room-alive verification failed")),
-        Err(_) => anyhow::bail!("TikTok embed room-alive verification timed out after 2 seconds"),
-    }
+    fetch_verified_room_status(client, &room_id, require_started_at).await
+        .map_err(|error| error.context("TikTok embed room verification failed"))
 }
 
 async fn fetch_profile_room_status(
     client: &Client,
     username: &str,
     base_url: &Url,
+    require_started_at: bool,
 ) -> anyhow::Result<LiveStatus> {
     let profile_url = base_url.join(&format!("/@{username}"))?;
     let response = client.get(profile_url)
@@ -474,12 +472,8 @@ async fn fetch_profile_room_status(
     let Some(room_id) = profile_room_id(&state)? else {
         return Ok(LiveStatus { is_live: false, room_id: None, started_at: None });
     };
-    match tokio::time::timeout(Duration::from_secs(2), fetch_room_alive_status(client, &room_id)).await {
-        Ok(Ok(true)) => Ok(LiveStatus { is_live: true, room_id: Some(room_id), started_at: None }),
-        Ok(Ok(false)) => Ok(LiveStatus { is_live: false, room_id: None, started_at: None }),
-        Ok(Err(error)) => Err(error.context("TikTok profile room-alive verification failed")),
-        Err(_) => anyhow::bail!("TikTok profile room-alive verification timed out after 2 seconds"),
-    }
+    fetch_verified_room_status(client, &room_id, require_started_at).await
+        .map_err(|error| error.context("TikTok profile room verification failed"))
 }
 
 async fn fetch_live_status(
@@ -542,13 +536,16 @@ async fn fetch_live_status(
                         return Err(anyhow::anyhow!("LIVE API failed ({api_error}); LIVE page fallback failed ({page_error}); public profile room verification skipped while webcast.tiktok.com is cooling down"));
                     }
                     tracing::debug!(creator = %username, %page_error, "TikTok LIVE page unavailable; trying public profile room state");
-                    match tokio::time::timeout(Duration::from_secs(3), fetch_profile_room_status(client, username, base_url)).await
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok profile fallback timed out after 3 seconds"))) {
+                    match tokio::time::timeout(Duration::from_secs(4), fetch_profile_room_status(client, username, base_url, previous_is_live.is_none())).await
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok profile fallback timed out after 4 seconds"))) {
                         Ok(status) => Ok(LiveStatusCheck { status, shared_cooldown: None }),
                         Err(profile_error) => {
+                            if is_webcast_room_error(&profile_error) {
+                                return Err(anyhow::anyhow!("LIVE API failed ({api_error}); LIVE page fallback failed ({page_error}); profile room verification failed ({profile_error}); skipping a duplicate Webcast request through the embed fallback"));
+                            }
                             tracing::debug!(creator = %username, %profile_error, "TikTok profile page unavailable; trying the embed profile state");
-                            tokio::time::timeout(Duration::from_secs(3), fetch_embed_room_status(client, username, base_url)).await
-                                .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok embed profile fallback timed out after 3 seconds")))
+                            tokio::time::timeout(Duration::from_secs(4), fetch_embed_room_status(client, username, base_url, previous_is_live.is_none())).await
+                                .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok embed profile fallback timed out after 4 seconds")))
                                 .map(|status| LiveStatusCheck { status, shared_cooldown: None })
                                 .map_err(|embed_error| anyhow::anyhow!("LIVE API failed ({api_error}); LIVE page fallback failed ({page_error}); profile room fallback failed ({profile_error}); embed profile fallback failed ({embed_error})"))
                         }
@@ -625,8 +622,15 @@ fn shared_cooldown_seconds(message: &str) -> Option<i64> {
     None
 }
 
+fn is_webcast_room_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        let message = cause.to_string().to_ascii_lowercase();
+        message.contains("room check") || message.contains("room info")
+    })
+}
+
 fn cooldown_host_for_error(message: &str) -> &'static str {
-    if message.to_ascii_lowercase().contains("room check") {
+    if message.to_ascii_lowercase().contains("room check") || message.to_ascii_lowercase().contains("room info") {
         "webcast.tiktok.com"
     } else {
         "www.tiktok.com"
