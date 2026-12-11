@@ -19,7 +19,7 @@ Important limitations:
 - RSSHub's TikTok route relies on Puppeteer and also obtains its feed from TikTok's public embed page. These are separate retrieval intermediaries and caches, not independent underlying TikTok data providers. They can help with a transient route/network issue, but they cannot guarantee recovery from a TikTok-wide block or an embed-data change.
 - Public RSSHub instances are third-party infrastructure. Operators can set `RSSHUB_BASE_URLS` to instances they control; the default public instances are best-effort fallbacks, not a service-level guarantee.
 
-VoxyTok does not represent this acquisition path as an official TikTok API, a complete archive, or guaranteed real-time monitoring. A deployment that requires complete capture should use a supported, authorized data source with an explicit availability contract.
+VoxyTok targets a 15-second polling cadence for both public video discovery and LIVE status. This is a best-effort target, not a guaranteed end-to-end latency: actual detection also depends on queue backlog, source response time, creator count, TikTok visibility and rate limits. VoxyTok does not represent this acquisition path as an official TikTok API, a complete archive, or guaranteed real-time monitoring. A deployment that requires complete capture should use a supported, authorized data source with an explicit availability contract.
 
 ## Rate-limit and resilience policy
 
@@ -27,8 +27,8 @@ There is no honest way to promise that public TikTok endpoints or public RSSHub 
 
 Instead:
 
-- bounded global concurrency (eight creator lookups at a time);
-- configurable per-profile polling interval (five minutes by default; operator range 60-3600 seconds);
+- bounded global concurrency (up to 32 creator lookups at a time);
+- 15-second per-profile polling target by default; the existing `PUBLIC_POLL_INTERVAL_SECONDS` setting remains optional for operators who already use it (effective range 15-3600 seconds);
 - per-host source state and cooldowns;
 - respect `Retry-After` on HTTP 429;
 - exponential cooldown after repeated failures;
