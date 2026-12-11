@@ -205,7 +205,6 @@ fn apply_tiktok_web_headers(
         .header(header::ORIGIN, origin)
         .header(header::REFERER, referer)
         .header(header::CACHE_CONTROL, "max-age=0")
-        .header(header::HeaderName::from_static("authority"), "www.tiktok.com")
 }
 
 async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
@@ -693,6 +692,17 @@ pub async fn run(db: PgPool, client: Client, poll_interval: Duration, max_concur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiktok_headers_leave_authority_to_the_request_url() {
+        let request = apply_tiktok_web_headers(
+            Client::new().get("https://webcast.tiktok.com/webcast/room/check_alive/"),
+            "https://www.tiktok.com",
+            "https://www.tiktok.com/",
+        ).build().unwrap();
+        assert!(request.headers().get("authority").is_none());
+        assert_eq!(request.url().host_str(), Some("webcast.tiktok.com"));
+    }
 
     #[test]
     fn tiktok_web_defaults_include_required_live_api_parameters() {
