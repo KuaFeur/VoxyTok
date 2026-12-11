@@ -80,8 +80,12 @@ fn parse_status_and_room(value: &Value) -> anyhow::Result<LiveStatus> {
         .ok_or_else(|| anyhow::anyhow!("TikTok response does not contain a liveRoom status"))?;
     let status = room.get("status").and_then(json_status)
         .ok_or_else(|| anyhow::anyhow!("TikTok liveRoom status is missing or invalid"))?;
+    // TikTokLive's current public-web client treats status 4 as the
+    // sole offline state; other status values can represent an active room.
+    // Keep that upstream behavior instead of rejecting unfamiliar live states.
     match status {
-        2 => {
+        4 => Ok(LiveStatus { is_live: false, room_id: None, started_at: None }),
+        _ => {
             let room_id = room.get("roomId").or_else(|| room.get("id"))
                 .or_else(|| value.pointer("/data/user/roomId"))
                 .or_else(|| value.pointer("/webapp/user-detail/userInfo/user/roomId"))
@@ -100,8 +104,6 @@ fn parse_status_and_room(value: &Value) -> anyhow::Result<LiveStatus> {
                 .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0));
             Ok(LiveStatus { is_live: true, room_id: Some(room_id), started_at })
         }
-        4 => Ok(LiveStatus { is_live: false, room_id: None, started_at: None }),
-        other => anyhow::bail!("TikTok returned an unsupported liveRoom status: {other}"),
     }
 }
 
@@ -648,9 +650,13 @@ mod tests {
     }
 
     #[test]
-    fn unknown_status_is_not_treated_as_offline() {
-        let unknown = json!({"data":{"liveRoom":{"status":0,"roomId":"123"}}});
-        assert!(parse_status_and_room(&unknown).is_err());
+    fn non_offline_status_with_room_id_is_treated_as_live() {
+        // TikTokLive's public-web implementation treats status 4 as offline
+        // and any other status with a room ID as an active room.
+        let active = json!({"data":{"liveRoom":{"status":0,"roomId":"123"}}});
+        let status = parse_status_and_room(&active).unwrap();
+        assert!(status.is_live);
+        assert_eq!(status.room_id.as_deref(), Some("123"));
     }
 
     #[test]
