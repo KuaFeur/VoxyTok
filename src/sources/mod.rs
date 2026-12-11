@@ -103,8 +103,13 @@ impl TikTokPublicProfileSource {
     pub async fn fetch_profile(&self, username: &str) -> std::result::Result<PublicProfile, SourceFailure> {
         let handle = username.trim_start_matches('@');
         let url = format!("https://www.tiktok.com/embed/@{handle}");
-        let response = self.client.get(url).send().await
-            .map_err(|error| SourceFailure::TemporarilyUnavailable(error.to_string()))?;
+        let response = self.client.get(url)
+            .header(reqwest::header::USER_AGENT, TIKTOK_PROFILE_USER_AGENT)
+            .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
+            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+            .header(reqwest::header::REFERER, "https://www.tiktok.com/")
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .send().await.map_err(|error| SourceFailure::TemporarilyUnavailable(error.to_string()))?;
         let status = response.status();
         if status == StatusCode::NOT_FOUND { return Err(SourceFailure::NotFound); }
         if status == StatusCode::TOO_MANY_REQUESTS {
@@ -549,6 +554,45 @@ fn tag_value(xml: &str, name: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn parses_server_rendered_profile_page_video_list() {
+        let html = r#"<script id="SIGI_STATE" type="application/json">{"UserModule":{"users":{"1":{"uniqueId":"demo","nickname":"Demo","privateAccount":false,"avatarThumb":"https://avatar"}}},"ItemList":{"userPost":{"list":["7350000000000000000"],"map":{"7350000000000000000":{"id":"7350000000000000000","desc":"hello","createTime":1710000000,"video":{"cover":"https://cover"}}}}}}</script>"#;
+        let source = TikTokProfilePageSource::new(Client::builder().build().unwrap());
+        let profile = source.parse("demo", html).unwrap();
+        assert_eq!(profile.username, "demo");
+        assert_eq!(profile.display_name.as_deref(), Some("Demo"));
+        assert_eq!(profile.videos.len(), 1);
+        assert_eq!(profile.videos[0].id, "7350000000000000000");
+        assert_eq!(profile.videos[0].title.as_deref(), Some("hello"));
+        assert_eq!(profile.videos[0].cover_image_url.as_deref(), Some("https://cover"));
+    }
+
+    #[test]
+    fn profile_page_falls_back_to_video_links_when_sigi_list_is_empty() {
+        let html = r#"<script id="SIGI_STATE" type="application/json">{"UserModule":{"users":{"1":{"uniqueId":"demo","privateAccount":false}}},"ItemList":{"userPost":{"list":[],"map":{}}}}</script><a href="/@demo/video/7350000000000000000"></a>"#;
+        let source = TikTokProfilePageSource::new(Client::builder().build().unwrap());
+        let profile = source.parse("demo", html).unwrap();
+        assert_eq!(profile.videos.len(), 1);
+        assert_eq!(profile.videos[0].id, "7350000000000000000");
+        assert!(profile.videos[0].published_at.is_some());
+    }
+
+    #[test]
+    fn profile_page_rejects_private_accounts() {
+        let html = r#"<script id="SIGI_STATE" type="application/json">{"UserModule":{"users":{"1":{"uniqueId":"demo","privateAccount":true}}},"ItemList":{"userPost":{"list":[],"map":{}}}}</script>"#;
+        let source = TikTokProfilePageSource::new(Client::builder().build().unwrap());
+        assert!(source.parse("demo", html).is_err());
+    }
+
+    #[test]
+    fn direct_tiktok_sources_have_distinct_health_keys() {
+        let client = Client::builder().build().unwrap();
+        let embed = SourceAdapter::TikTokPublicProfile(TikTokPublicProfileSource::new(client.clone()));
+        let page = SourceAdapter::TikTokProfilePage(TikTokProfilePageSource::new(client));
+        assert_ne!(embed.key(), page.key());
+        assert_eq!(page.host_key(), "tiktok.com");
+        assert!(!page.is_rsshub());
+    }
     #[test]
     fn rsshub_instances_have_independent_source_keys_and_correct_route() {
         let client = Client::builder().build().unwrap();
