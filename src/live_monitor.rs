@@ -285,9 +285,11 @@ async fn fetch_verified_room_status(client: &Client, room_id: &str, require_star
         return Ok(LiveStatus { is_live: false, room_id: None, started_at: None });
     }
     let started_at = if require_started_at {
-        tokio::time::timeout(Duration::from_secs(1), fetch_room_started_at(client, room_id)).await
-            .map_err(|_| anyhow::anyhow!("TikTok room info timed out while resolving first LIVE observation"))??
-            .ok_or_else(|| anyhow::anyhow!("TikTok room info did not provide a start timestamp for the first LIVE observation"))?
+        Some(
+            tokio::time::timeout(Duration::from_secs(1), fetch_room_started_at(client, room_id)).await
+                .map_err(|_| anyhow::anyhow!("TikTok room info timed out while resolving first LIVE observation"))??
+                .ok_or_else(|| anyhow::anyhow!("TikTok room info did not provide a start timestamp for the first LIVE observation"))?
+        )
     } else {
         None
     };
