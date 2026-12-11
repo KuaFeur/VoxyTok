@@ -41,7 +41,7 @@ The initial retrieval paths are a direct TikTok embed parser and several RSSHub-
 
 No public TikTok source is unlimited or guaranteed. TikTok can change page structures, rate-limit automated requests, challenge traffic or make a profile unavailable. VoxyTok reports degraded acquisition and retries later; it does not rotate identities, evade CAPTCHAs or bypass access controls.
 
-Video and LIVE monitoring both use an internal 15-second polling target, with up to 32 concurrent lookups per monitor. The only existing polling setting, `PUBLIC_POLL_INTERVAL_SECONDS`, remains optional and defaults to 15 seconds; RC2 users do not need to add or edit any Egg variable. LIVE cadence and concurrency are built into the application. VoxyTok emits only `tiktok.live.started` for LIVE activity; it does not emit LIVE-ended, chat, gift, like or viewer-count events. These are best-effort public web checks, not an official real-time push subscription or latency guarantee. Actual latency depends on creator count, source response times and TikTok rate limits.
+Video and LIVE monitoring both use an internal 15-second polling target, with up to 32 concurrent lookups per monitor. Polling cadence and concurrency are built into the application; RC2 users do not need to add or edit any Egg variable. LIVE cadence and concurrency are built into the application. VoxyTok emits only `tiktok.live.started` for LIVE activity; it does not emit LIVE-ended, chat, gift, like or viewer-count events. These are best-effort public web checks, not an official real-time push subscription or latency guarantee. Actual latency depends on creator count, source response times and TikTok rate limits.
 
 ## Features
 
