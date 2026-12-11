@@ -7,6 +7,12 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 use crate::sources::{PublicProfile, SourceAdapter, SourceFailure};
 
+const RSS_SOURCE_ROTATION_WINDOW_SECONDS: i64 = 300;
+
+fn rss_source_recently_attempted(last_attempt: Option<&DateTime<Utc>>, now: &DateTime<Utc>) -> bool {
+    last_attempt.is_some_and(|last| now.signed_duration_since(last.to_owned()) < ChronoDuration::seconds(RSS_SOURCE_ROTATION_WINDOW_SECONDS))
+}
+
 #[derive(Clone, FromRow)]
 struct DueCreator {
     id: Uuid,
@@ -39,6 +45,12 @@ async fn source_is_cooling_down(db: &PgPool, creator_id: Uuid, source_key: &str)
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM creator_source_states WHERE creator_id=$1 AND source_key=$2 AND status='cooldown' AND next_attempt_at>NOW())"
     ).bind(creator_id).bind(source_key).fetch_one(db).await.map_err(Into::into)
+}
+
+async fn source_attempted_recently(db: &PgPool, creator_id: Uuid, source_key: &str) -> anyhow::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM creator_source_states WHERE creator_id=$1 AND source_key=$2 AND last_attempt_at>NOW()-($3*INTERVAL '1 second'))"
+    ).bind(creator_id).bind(source_key).bind(RSS_SOURCE_ROTATION_WINDOW_SECONDS).fetch_one(db).await.map_err(Into::into)
 }
 
 async fn host_is_cooling_down(db: &PgPool, host_key: &str) -> anyhow::Result<bool> {
@@ -170,10 +182,16 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
     let poll_started = std::time::Instant::now();
     let mut last_error = None;
     let mut empty_feed_candidate: Option<(PublicProfile, String)> = None;
+    let mut rss_attempted = false;
     for source in sources {
         let source_key = source.key();
         let host_key = source.host_key();
         if source_is_cooling_down(db, creator.id, &source_key).await? || host_is_cooling_down(db, &host_key).await? { continue; }
+        let is_rsshub = source.is_rsshub();
+        if is_rsshub {
+            if rss_attempted || source_attempted_recently(db, creator.id, &source_key).await? { continue; }
+            rss_attempted = true;
+        }
         let started = std::time::Instant::now();
         match source.fetch_profile(&creator.username).await {
             Ok(profile) => {
@@ -184,6 +202,9 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
                     if empty_feed_candidate.is_none() {
                         empty_feed_candidate = Some((profile, source_key));
                     }
+                    // Query at most one RSSHub instance per creator poll. The next
+                    // poll rotates to another host instead of exhausting the pool.
+                    if is_rsshub { break; }
                     continue;
                 }
                 let count = ingest_profile(db, &creator, profile, &source_key, poll_interval).await?;
@@ -196,6 +217,9 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
                     tracing::error!(%write_error, creator=%creator.username, source=%source_key, "could not persist source cooldown; continuing with fallback adapters");
                 }
                 last_error = Some(format!("{}: {:?}", source_key, error));
+                // A failed RSSHub instance is cooled down; try a different one
+                // on the next 15-second creator cycle, not in the same burst.
+                if is_rsshub { break; }
             }
         }
     }
@@ -210,7 +234,7 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
         return Ok(());
     };
     let failed = sqlx::query("UPDATE creators SET poll_lease_until=NULL,poll_failures=poll_failures+1,next_poll_at=NOW()+($2*INTERVAL '1 second'),last_error=$3 WHERE id=$1 AND poll_lease_until=$4")
-        .bind(creator.id).bind(retry_seconds(creator.poll_failures)).bind(message.chars().take(1000).collect::<String>()).bind(lease_until).execute(db).await?;
+        .bind(creator.id).bind(if rss_attempted { poll_interval.as_secs().max(15) as i64 } else { retry_seconds(creator.poll_failures) }).bind(message.chars().take(1000).collect::<String>()).bind(lease_until).execute(db).await?;
     if failed.rows_affected() == 0 {
         tracing::warn!(creator=%creator.username, "public profile poll failed after its lease was replaced; failure state was not overwritten");
     }
@@ -290,6 +314,16 @@ pub async fn run(db: PgPool, sources: Vec<SourceAdapter>, poll_interval: Duratio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rss_sources_are_not_reused_within_five_minutes() {
+        let now = Utc::now();
+        let recent = now - ChronoDuration::minutes(4);
+        let old = now - ChronoDuration::minutes(5);
+        assert!(rss_source_recently_attempted(Some(&recent), &now));
+        assert!(!rss_source_recently_attempted(Some(&old), &now));
+        assert!(!rss_source_recently_attempted(None, &now));
+    }
 
     #[test]
     fn first_sync_and_old_feed_items_never_emit() {
