@@ -319,7 +319,12 @@ async fn fetch_live_status(
     previous_room_id: Option<&str>,
     webcast_cooling_down: bool,
 ) -> anyhow::Result<LiveStatusCheck> {
-    match fetch_api_status(client, username, base_url).await {
+    const STATUS_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+    let api_result = tokio::time::timeout(
+        STATUS_REQUEST_TIMEOUT,
+        fetch_api_status(client, username, base_url),
+    ).await.unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok LIVE status endpoint timed out after 5 seconds")));
+    match api_result {
         Ok(status) if status.is_live => {
             // The primary LIVE status endpoint is sufficient for an unchanged
             // room. Confirm only a new/changed room to avoid a second request
@@ -334,7 +339,8 @@ async fn fetch_live_status(
                 Ok(Ok(true)) => Ok(LiveStatusCheck { status, shared_cooldown: None }),
                 Ok(Ok(false)) => {
                     tracing::warn!(creator = %username, room_id, "TikTok LIVE API and room-alive endpoint disagree; checking public LIVE page");
-                    fetch_page_status(client, username, base_url).await
+                    tokio::time::timeout(STATUS_REQUEST_TIMEOUT, fetch_page_status(client, username, base_url)).await
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok LIVE page fallback timed out after 5 seconds")))
                         .map(|status| LiveStatusCheck { status, shared_cooldown: None })
                         .map_err(|page_error| anyhow::anyhow!("LIVE API reports active room {room_id}, room-alive endpoint reports offline, and public page fallback failed ({page_error})"))
                 }
