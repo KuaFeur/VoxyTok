@@ -32,9 +32,8 @@ Import [the VoxyTok Egg](../deploy/pelican/egg-voxytok.json) or update the exist
 | `POSTGRES_DB` | Keep the default `voxytok`. |
 | `POSTGRES_USER` | Keep the default `voxytok`. |
 | `POSTGRES_PORT` | Keep `5432`; it is internal only and must not be publicly allocated. |
-| `PUBLIC_POLL_INTERVAL_SECONDS` | Default `300` (5 minutes); effective range 60–3600 seconds. |
-| `LIVE_POLL_INTERVAL_SECONDS` | Default `30` seconds; effective range 10–300 seconds. Independent from video polling. |
-| `LIVE_MAX_CONCURRENT_CHECKS` | Default `32`; effective range 1–128 simultaneous checks. Higher values can increase TikTok rate-limit risk. |
+| `PUBLIC_POLL_INTERVAL_SECONDS` | Optional legacy operator override; default `15` seconds; effective range 15–3600 seconds. Keep the existing RC2 value or omit it; no new variable is required. |
+| LIVE polling | Internal 15-second target with 32 concurrent checks. No Egg variables are required. |
 | `RSSHUB_BASE_URLS` | Keep the default HTTPS fallback list unless there is a tested reason to change it. |
 
 The runtime installs PostgreSQL 19 as its default server, plus PostgreSQL 15 binaries solely to support automatic 15→19 migration. Fresh clusters are initialized directly on PostgreSQL 19. Existing PostgreSQL 15 data is never opened by PostgreSQL 19 directly: the entrypoint rejects a major-version mismatch automatically when a PostgreSQL 15 cluster is detected. The migration uses `pg_upgrade` copy mode (not hard links), checks compatibility first, and retains the original cluster as a sibling `*.pg15-backup` directory. It requires enough free disk space for a second copy of the database.
@@ -102,5 +101,5 @@ Restore the matching database backup when rolling back the binary. Do not downgr
 
 - The first successful profile fetch establishes a baseline; historical videos are not replayed as new notifications.
 - Public TikTok retrieval is best-effort. Rate limits, upstream changes and temporary source outages can delay detection.
-- The default polling interval is five minutes; it is not a real-time guarantee.
+- Video and LIVE monitors target a 15-second polling cadence. This is best-effort, not a real-time guarantee; queue backlog, source latency and TikTok rate limits can increase detection time.
 - Keep the persistent PostgreSQL directory and its backups private. It contains application state and may contain legacy OAuth data if that feature was previously used.
