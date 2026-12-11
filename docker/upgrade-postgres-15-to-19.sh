@@ -25,7 +25,20 @@ stop_old_server() {
     OLD_SERVER_RUNNING=0
   fi
 }
-trap stop_old_server EXIT
+cleanup_upgrade() {
+  local status=$?
+  trap - EXIT
+  stop_old_server
+  # A failed pre-activation attempt must not poison the next container start.
+  # Never remove the active cluster or a retained rollback copy.
+  if [[ "$status" -ne 0 && -s "$PGDATA/PG_VERSION" && "$(cat "$PGDATA/PG_VERSION")" == "15" \
+      && ! -e "$BACKUP_DATA" && -d "$NEW_DATA" ]]; then
+    rm -rf "$NEW_DATA"
+    echo "[VoxyTok] Removed the incomplete PostgreSQL 19 staging directory; PostgreSQL 15 remains untouched." >&2
+  fi
+  exit "$status"
+}
+trap cleanup_upgrade EXIT
 
 if [[ ! -s "$PGDATA/PG_VERSION" ]]; then
   echo "[VoxyTok] No existing PostgreSQL cluster found; the entrypoint will initialize PostgreSQL 19."
