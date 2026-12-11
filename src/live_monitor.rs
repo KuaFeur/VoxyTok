@@ -321,7 +321,7 @@ async fn record_success(
         }
     }
 
-    let interval_seconds = poll_interval.as_secs().max(10) as i64;
+    let interval_seconds = poll_interval.as_secs().max(15) as i64;
     let jitter_seconds = (Uuid::new_v4().as_bytes()[0] % 6) as i64;
     sqlx::query(
         "UPDATE creator_live_states
@@ -418,7 +418,7 @@ async fn fill_available_slots(
 
 pub async fn run(db: PgPool, client: Client, poll_interval: Duration, max_concurrent_checks: usize, base_url: Url) {
     let concurrency = max_concurrent_checks.clamp(1, 128);
-    let mut ticker = tokio::time::interval(Duration::from_secs(5));
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
     let mut tasks = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
