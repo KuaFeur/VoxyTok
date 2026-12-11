@@ -29,6 +29,20 @@ fn find_live_room(value: &Value) -> Option<&Value> {
         {
             return Some(room);
         }
+        // TikTok's public LIVE page embeds SIGI_STATE with an uppercase
+        // LiveRoom key and stores status/roomId under liveRoomUserInfo.user.
+        if let Some(live_room) = object.get("LiveRoom") {
+            if let Some(user) = live_room.pointer("/liveRoomUserInfo/user")
+                && user.get("status").is_some()
+            {
+                return Some(user);
+            }
+            if let Some(room) = live_room.pointer("/liveRoomUserInfo/liveRoom")
+                && room.get("status").is_some()
+            {
+                return Some(room);
+            }
+        }
         if let Some(user_info) = object.get("liveRoomUserInfo")
             && let Some(room) = user_info.get("liveRoom")
             && room.get("status").is_some()
@@ -111,10 +125,45 @@ fn extract_embedded_state(html: &str) -> anyhow::Result<Value> {
 async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
     let endpoint = base_url.join("/api-live/user/room/")?;
     let referer = base_url.join(&format!("/@{username}/live"))?;
+    // TikTok rejects the minimal uniqueId/sourceType request with
+    // statusCode 19881005 (params_error). Match the public web client's
+    // baseline parameters instead of relying on the two route-specific ones.
     let response = client.get(endpoint)
-        .query(&[("uniqueId", username), ("sourceType", "54")])
+        .query(&[
+            ("aid", "1988"),
+            ("app_language", "en"),
+            ("app_name", "tiktok_web"),
+            ("browser_language", "en-US"),
+            ("browser_name", "Mozilla"),
+            ("browser_online", "true"),
+            ("browser_platform", "Win32"),
+            ("browser_version", "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+            ("channel", "tiktok_web"),
+            ("cookie_enabled", "true"),
+            ("device_platform", "web_pc"),
+            ("focus_state", "true"),
+            ("history_len", "4"),
+            ("is_fullscreen", "false"),
+            ("is_page_visible", "true"),
+            ("screen_height", "1080"),
+            ("screen_width", "1920"),
+            ("tz_name", "Europe/Paris"),
+            ("webcast_language", "en"),
+            ("data_collection_enabled", "true"),
+            ("os", "windows"),
+            ("priority_region", "FR"),
+            ("region", "FR"),
+            ("user_is_login", "false"),
+            ("uniqueId", username),
+            ("sourceType", "54"),
+        ])
         .header(header::ACCEPT, "application/json, text/plain, */*")
+        .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+        .header(header::ORIGIN, base_url.as_str().trim_end_matches('/'))
         .header(header::REFERER, referer.as_str())
+        .header(header::HeaderName::from_static("sec-fetch-site"), "same-origin")
+        .header(header::HeaderName::from_static("sec-fetch-mode"), "cors")
+        .header(header::HeaderName::from_static("sec-fetch-dest"), "empty")
         .send().await?;
     let status = response.status();
     if status == StatusCode::TOO_MANY_REQUESTS {
@@ -453,6 +502,34 @@ mod tests {
         assert!(!is_new_live_session(Some(true), Some("room-a"), &same));
         assert!(is_new_live_session(Some(true), Some("room-a"), &next));
         assert!(!is_new_live_session(Some(true), Some("room-a"), &offline));
+    }
+
+    #[test]
+    fn parses_tiktok_sigi_state_live_room_user() {
+        let live = json!({
+            "LiveRoom": {
+                "liveRoomUserInfo": {
+                    "user": {
+                        "status": 2,
+                        "roomId": "987654321",
+                        "uniqueId": "demo",
+                        "createTime": 1797000000
+                    }
+                }
+            }
+        });
+        let status = parse_status_and_room(&live).unwrap();
+        assert!(status.is_live);
+        assert_eq!(status.room_id.as_deref(), Some("987654321"));
+
+        let offline = json!({
+            "LiveRoom": {
+                "liveRoomUserInfo": {
+                    "user": {"status": 4, "roomId": "987654321"}
+                }
+            }
+        });
+        assert!(!parse_status_and_room(&offline).unwrap().is_live);
     }
 
     #[test]
