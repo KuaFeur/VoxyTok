@@ -133,6 +133,139 @@ impl TikTokPublicProfileSource {
     }
 }
 
+const TIKTOK_PROFILE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+fn extract_state_script(html: &str, script_id: &str) -> Result<Value> {
+    let marker = format!("id=\\\"{script_id}\\\"");
+    let marker_pos = html.find(&marker).ok_or_else(|| anyhow!("TikTok profile state script {script_id} is missing"))?;
+    let script_start = html[marker_pos..].find('>').map(|n| marker_pos + n + 1)
+        .ok_or_else(|| anyhow!("TikTok profile state script has no opening delimiter"))?;
+    let script_end = html[script_start..].find("</script>").map(|n| script_start + n)
+        .ok_or_else(|| anyhow!("TikTok profile state script is not closed"))?;
+    serde_json::from_str(html[script_start..script_end].trim())
+        .with_context(|| format!("TikTok profile state {script_id} is not valid JSON"))
+}
+
+fn profile_video_timestamp(id: &str) -> Option<DateTime<Utc>> {
+    id.parse::<u64>().ok().map(|value| (value >> 32) as i64)
+        .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0))
+}
+
+fn extract_profile_video_ids(html: &str, username: &str) -> Vec<String> {
+    let prefix = format!("/@{username}/video/");
+    let mut ids = Vec::new();
+    let mut offset = 0usize;
+    while offset < html.len() {
+        let Some(found) = html[offset..].find(&prefix) else { break; };
+        let start = offset + found + prefix.len();
+        let end = html[start..].find(|character: char| !character.is_ascii_digit())
+            .map(|length| start + length).unwrap_or(html.len());
+        if end > start {
+            let id = html[start..end].to_owned();
+            if !ids.contains(&id) { ids.push(id); }
+        }
+        offset = end.max(start + 1);
+    }
+    ids
+}
+
+#[derive(Clone)]
+pub struct TikTokProfilePageSource {
+    client: Client,
+}
+
+impl TikTokProfilePageSource {
+    pub fn new(client: Client) -> Self { Self { client } }
+
+    fn parse(&self, username: &str, html: &str) -> Result<PublicProfile> {
+        let state = extract_state_script(html, "SIGI_STATE")
+            .or_else(|_| extract_state_script(html, "__UNIVERSAL_DATA_FOR_REHYDRATION__")).ok();
+        let user = state.as_ref().and_then(|state| {
+            state.pointer("/UserModule/users").and_then(Value::as_object)
+                .and_then(|users| users.values().find(|user| user.get("uniqueId").and_then(Value::as_str)
+                    .is_some_and(|unique_id| unique_id.eq_ignore_ascii_case(username))))
+                .or_else(|| state.pointer("/__DEFAULT_SCOPE__/webapp.user-detail/userInfo/user"))
+                .or_else(|| find_value(state, "userInfo").and_then(|info| info.get("user").filter(|value| value.is_object())))
+        });
+        if user.and_then(|value| value.get("privateAccount").or_else(|| value.get("isPrivate")))
+            .and_then(Value::as_bool).unwrap_or(false) {
+            bail!("TikTok profile is private");
+        }
+        let canonical_username = user.and_then(|value| value.get("uniqueId")).and_then(Value::as_str)
+            .unwrap_or(username).trim_start_matches('@').to_owned();
+        let display_name = user.and_then(|value| value.get("nickname")).and_then(Value::as_str).map(str::to_owned);
+        let avatar_url = user.and_then(|value| value.get("avatarThumb").or_else(|| value.get("avatarThumbUrl"))
+            .or_else(|| value.get("avatarLarger")).or_else(|| value.get("avatarMedium")))
+            .and_then(Value::as_str).map(str::to_owned);
+
+        let user_post = state.as_ref().and_then(|value| value.pointer("/ItemList/userPost"));
+        let item_map = user_post.and_then(|value| value.get("map")).and_then(Value::as_object);
+        let mut ids = user_post.and_then(|value| value.get("list")).and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
+            .unwrap_or_default();
+        if ids.is_empty() {
+            if let Some(items) = state.as_ref().and_then(|value| find_value(value, "videoList").or_else(|| find_value(value, "itemList"))).and_then(Value::as_array) {
+                ids.extend(items.iter().filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned)));
+            }
+        }
+        if ids.is_empty() { ids = extract_profile_video_ids(html, &canonical_username); }
+
+        let mut videos = Vec::new();
+        for id in ids {
+            if id.is_empty() || videos.iter().any(|video: &PublicVideo| video.id == id) { continue; }
+            let item = item_map.and_then(|items| items.get(&id));
+            let title = item.and_then(|value| value.get("desc")).and_then(Value::as_str).map(str::to_owned);
+            let video_meta = item.and_then(|value| value.get("video")).or(item);
+            let published_at = item.and_then(|value| value.get("createTime")).and_then(Value::as_i64)
+                .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0)).or_else(|| profile_video_timestamp(&id));
+            let cover_image_url = video_meta.and_then(|value| value.get("cover").or_else(|| value.get("coverUrl"))
+                .or_else(|| value.get("originCover")).or_else(|| value.get("dynamicCover")))
+                .and_then(Value::as_str).map(str::to_owned);
+            videos.push(PublicVideo {
+                id: id.clone(),
+                title: title.clone(),
+                description: title,
+                url: format!("https://www.tiktok.com/@{canonical_username}/video/{id}"),
+                cover_image_url,
+                published_at,
+            });
+        }
+        if state.is_none() && videos.is_empty() {
+            bail!("TikTok profile page contains neither a recognized state payload nor video links");
+        }
+        Ok(PublicProfile { username: canonical_username, display_name, avatar_url, videos })
+    }
+
+    pub async fn fetch_profile(&self, username: &str) -> std::result::Result<PublicProfile, SourceFailure> {
+        let handle = username.trim_start_matches('@');
+        let url = format!("https://www.tiktok.com/@{handle}");
+        let response = self.client.get(url)
+            .header(reqwest::header::USER_AGENT, TIKTOK_PROFILE_USER_AGENT)
+            .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
+            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+            .header(reqwest::header::REFERER, "https://www.tiktok.com/")
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .send().await.map_err(|error| SourceFailure::TemporarilyUnavailable(error.to_string()))?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND { return Err(SourceFailure::NotFound); }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let retry_after = response.headers().get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()).and_then(|value| parse_retry_after(Some(value)));
+            return Err(SourceFailure::RateLimited { retry_after });
+        }
+        if status == StatusCode::FORBIDDEN { return Err(SourceFailure::Challenge); }
+        if !status.is_success() {
+            return Err(SourceFailure::TemporarilyUnavailable(format!("TikTok profile page returned HTTP {status}")));
+        }
+        let html = response.text().await.map_err(|error| SourceFailure::TemporarilyUnavailable(error.to_string()))?;
+        let lower_html = html.to_ascii_lowercase();
+        if html.contains("_wafchallengeid") || (lower_html.contains("captcha") && !html.contains("SIGI_STATE")
+            && !html.contains("__UNIVERSAL_DATA_FOR_REHYDRATION__")) {
+            return Err(SourceFailure::Challenge);
+        }
+        self.parse(handle, &html).map_err(|error| SourceFailure::Malformed(error.to_string()))
+    }
+}
 #[derive(Clone)]
 pub struct RssProfileSource {
     client: Client,
