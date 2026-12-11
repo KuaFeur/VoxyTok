@@ -134,7 +134,8 @@ Use a public test creator account that you control and can start a LIVE on.
 
 1. Use the built-in 15-second LIVE polling cadence and 32 concurrent checks; no LIVE Egg variables should be configured.
 2. Start a TikTok LIVE on the test account, then add that creator through the normal `POST /api/v1/creators` flow. No additional LIVE subscription or bot-side setting is required.
-3. Confirm the first successful LIVE check records the active room silently and sends no start notification.
+3. Confirm the first successful LIVE check records the active room silently and sends no start notification when the room began before monitoring was enabled.
+4. In a separate run, register an offline creator immediately before its scheduled first check, start a LIVE before that check completes, and confirm the first observation emits one start event when TikTok provides a start timestamp at or after monitoring activation.
 4. End that LIVE; confirm no webhook is emitted for the end.
 5. Start a new TikTok LIVE and record the actual start time.
 6. Confirm exactly one `tiktok.live.started` webhook is received with the expected creator username, room ID and public LIVE URL.
