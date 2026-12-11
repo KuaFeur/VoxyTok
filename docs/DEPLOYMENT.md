@@ -32,8 +32,7 @@ Import [the VoxyTok Egg](../deploy/pelican/egg-voxytok.json) or update the exist
 | `POSTGRES_DB` | Keep the default `voxytok`. |
 | `POSTGRES_USER` | Keep the default `voxytok`. |
 | `POSTGRES_PORT` | Keep `5432`; it is internal only and must not be publicly allocated. |
-| `PUBLIC_POLL_INTERVAL_SECONDS` | Optional legacy operator override; default `15` seconds; effective range 15–3600 seconds. Keep the existing RC2 value or omit it; no new variable is required. |
-| LIVE polling | Internal 15-second target with 32 concurrent checks. No Egg variables are required. |
+| Video and LIVE polling | Internal 15-second target with up to 32 concurrent checks per monitor. No polling Egg variables are required. Existing obsolete polling variables are ignored. |
 | `RSSHUB_BASE_URLS` | Keep the default HTTPS fallback list unless there is a tested reason to change it. |
 
 The runtime installs PostgreSQL 19 as its default server, plus PostgreSQL 15 binaries solely to support automatic 15→19 migration. Fresh clusters are initialized directly on PostgreSQL 19. Existing PostgreSQL 15 data is never opened by PostgreSQL 19 directly: the entrypoint rejects a major-version mismatch automatically when a PostgreSQL 15 cluster is detected. The migration uses `pg_upgrade` copy mode (not hard links), checks compatibility first, and retains the original cluster as a sibling `*.pg15-backup` directory. It requires enough free disk space for a second copy of the database.
