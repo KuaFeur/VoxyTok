@@ -127,7 +127,7 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
     let referer = base_url.join(&format!("/@{username}/live"))?;
     let device_id = (Uuid::new_v4().as_u128() % 80_000_000_000_000_000_000u128
         + 10_000_000_000_000_000_000u128).to_string();
-    const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
     // TikTok rejects the minimal uniqueId/sourceType request with
     // statusCode 19881005 (params_error). Match the public web client's
     // baseline parameters instead of relying on the two route-specific ones.
@@ -140,7 +140,7 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
             ("browser_name", "Mozilla"),
             ("browser_online", "true"),
             ("browser_platform", "Win32"),
-            ("browser_version", "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+            ("browser_version", "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"),
             ("channel", "tiktok_web"),
             ("cookie_enabled", "true"),
             ("device_id", device_id.as_str()),
@@ -205,24 +205,39 @@ fn parse_room_alive(value: &Value) -> anyhow::Result<bool> {
 
 async fn fetch_room_alive_status(client: &Client, room_id: &str) -> anyhow::Result<bool> {
     let endpoint = Url::parse("https://webcast.tiktok.com/webcast/room/check_alive/")?;
-    let user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    let user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
     let device_id = (Uuid::new_v4().as_u128() % 80_000_000_000_000_000_000u128
         + 10_000_000_000_000_000_000u128).to_string();
     let response = client.get(endpoint)
         .query(&[
             ("aid", "1988"),
+            ("app_language", "en"),
             ("app_name", "tiktok_web"),
             ("browser_language", "en-US"),
             ("browser_name", "Mozilla"),
             ("browser_online", "true"),
             ("browser_platform", "Win32"),
-            ("browser_version", user_agent),
+            ("browser_version", "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"),
             ("channel", "tiktok_web"),
             ("cookie_enabled", "true"),
+            ("data_collection_enabled", "true"),
             ("device_id", device_id.as_str()),
-            ("device_platform", "web"),
+            ("device_platform", "web_pc"),
+            ("focus_state", "true"),
+            ("from_page", ""),
+            ("history_len", "4"),
+            ("is_fullscreen", "false"),
+            ("is_page_visible", "true"),
+            ("msToken", ""),
+            ("os", "windows"),
+            ("priority_region", "FR"),
+            ("region", "FR"),
             ("room_ids", room_id),
+            ("screen_height", "1080"),
+            ("screen_width", "1920"),
             ("tz_name", "Europe/Paris"),
+            ("user_is_login", "false"),
+            ("webcast_language", "en"),
         ])
         .header(header::ACCEPT, "application/json, text/plain, */*")
         .header(header::USER_AGENT, user_agent)
@@ -244,7 +259,7 @@ async fn fetch_room_alive_status(client: &Client, room_id: &str) -> anyhow::Resu
 async fn fetch_page_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
     let page_url = base_url.join(&format!("/@{username}/live"))?;
     let response = client.get(page_url)
-        .header(header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .header(header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36")
         .header(header::ACCEPT, "text/html,application/xhtml+xml")
         .send().await?;
     let status = response.status();
