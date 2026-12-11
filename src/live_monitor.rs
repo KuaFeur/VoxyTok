@@ -866,7 +866,7 @@ async fn poll_one(
             );
             if let Err(error) = record_success(&db, &creator, status, poll_interval).await {
                 tracing::error!(creator = %creator.username, %error, "could not persist TikTok LIVE status");
-                let _ = record_failure(&db, creator.id, &error.to_string()).await;
+                let _ = record_failure(&db, creator.id, &format!("{error:#}")).await;
             }
         }
         Err(error) => {
