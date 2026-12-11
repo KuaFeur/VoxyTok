@@ -642,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn only_status_two_is_live_and_four_is_offline() {
+    fn status_two_is_live_and_status_four_is_offline() {
         let live = json!({"data":{"liveRoom":{"status":2,"roomId":"123","createTime":1797000000}}});
         let offline = json!({"data":{"liveRoom":{"status":4,"roomId":"123"}}});
         assert!(parse_status_and_room(&live).unwrap().is_live);
