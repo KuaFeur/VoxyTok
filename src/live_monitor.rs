@@ -555,10 +555,10 @@ async fn poll_one(
     let check_started = Instant::now();
     match fetch_live_status(&client, &creator.username, &base_url).await {
         Ok(check) => {
-            if let Some((cooldown_seconds, message)) = check.shared_cooldown {
-                if let Err(error) = record_shared_host_cooldown(&db, cooldown_seconds, &message).await {
-                    tracing::warn!(creator = %creator.username, %error, "could not persist TikTok room-check cooldown");
-                }
+            if let Some((cooldown_seconds, message)) = check.shared_cooldown
+                && let Err(error) = record_shared_host_cooldown(&db, cooldown_seconds, &message).await
+            {
+                tracing::warn!(creator = %creator.username, %error, "could not persist TikTok room-check cooldown");
             }
             let status = check.status;
             let lookup_latency_ms = check_started.elapsed().as_millis() as u64;
