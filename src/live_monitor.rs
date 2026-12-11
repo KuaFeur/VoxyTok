@@ -125,6 +125,9 @@ fn extract_embedded_state(html: &str) -> anyhow::Result<Value> {
 async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
     let endpoint = base_url.join("/api-live/user/room/")?;
     let referer = base_url.join(&format!("/@{username}/live"))?;
+    let device_id = (Uuid::new_v4().as_u128() % 80_000_000_000_000_000_000u128
+        + 10_000_000_000_000_000_000u128).to_string();
+    const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     // TikTok rejects the minimal uniqueId/sourceType request with
     // statusCode 19881005 (params_error). Match the public web client's
     // baseline parameters instead of relying on the two route-specific ones.
@@ -140,11 +143,14 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
             ("browser_version", "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
             ("channel", "tiktok_web"),
             ("cookie_enabled", "true"),
+            ("device_id", device_id.as_str()),
             ("device_platform", "web_pc"),
             ("focus_state", "true"),
+            ("from_page", ""),
             ("history_len", "4"),
             ("is_fullscreen", "false"),
             ("is_page_visible", "true"),
+            ("msToken", ""),
             ("screen_height", "1080"),
             ("screen_width", "1920"),
             ("tz_name", "Europe/Paris"),
@@ -158,6 +164,7 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
             ("sourceType", "54"),
         ])
         .header(header::ACCEPT, "application/json, text/plain, */*")
+        .header(header::USER_AGENT, BROWSER_UA)
         .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
         .header(header::ORIGIN, base_url.as_str().trim_end_matches('/'))
         .header(header::REFERER, referer.as_str())
@@ -190,6 +197,7 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
 async fn fetch_page_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
     let page_url = base_url.join(&format!("/@{username}/live"))?;
     let response = client.get(page_url)
+        .header(header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .header(header::ACCEPT, "text/html,application/xhtml+xml")
         .send().await?;
     let status = response.status();
