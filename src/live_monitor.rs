@@ -971,6 +971,15 @@ mod tests {
     }
 
     #[test]
+    fn nested_first_observation_errors_preserve_webcast_cooldown_classification() {
+        let error = anyhow::anyhow!("TikTok room info is rate-limited (Retry-After: 30)")
+            .context("first LIVE observation could not resolve its start timestamp");
+        let message = format!("{error:#}");
+        assert_eq!(cooldown_host_for_error(&message), "webcast.tiktok.com");
+        assert_eq!(shared_cooldown_seconds(&message), Some(60));
+    }
+
+    #[test]
     fn profile_room_id_uses_public_user_detail_state_and_rejects_zero() {
         let live = json!({"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{"roomId":"123456"}}}}});
         let offline = json!({"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{"roomId":"0"}}}}});
