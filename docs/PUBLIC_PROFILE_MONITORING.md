@@ -21,6 +21,12 @@ Important limitations:
 
 VoxyTok targets a 15-second polling cadence for both public video discovery and LIVE status. This is a best-effort target, not a guaranteed end-to-end latency: actual detection also depends on queue backlog, source response time, creator count, TikTok visibility and rate limits. VoxyTok does not represent this acquisition path as an official TikTok API, a complete archive, or guaranteed real-time monitoring. A deployment that requires complete capture should use a supported, authorized data source with an explicit availability contract.
 
+### Capacity and queueing
+
+The 15-second value is the per-creator scheduling target, not a promise that every creator is checked every 15 seconds at every scale. The video scheduler has a global limit of 32 concurrent creator tasks. As a first-order estimate, if a creator lookup takes an average of `L` seconds and uses one source, the theoretical service capacity is approximately `32 / L` creator lookups per second. To keep up with `N` creators at a 15-second interval, the average total lookup time per creator must be below `15 × 32 / N` seconds. For example, at 1,000 creators this is 0.48 seconds per creator; sequential fallback requests, slow sources, database contention and rate limits reduce the practical capacity further. The LIVE monitor has its own concurrency pool, so it does not share these 32 video slots.
+
+The scheduler drains overdue creators in batches; when arrival demand exceeds service capacity, the queue grows and actual per-creator intervals stretch beyond 15 seconds. Operators should use the lookup-duration and publication-lag logs together with overdue-creator/backlog observations during staged load tests before choosing a supported creator count. No fixed maximum creator count is claimed until those measurements exist.
+
 ## Rate-limit and resilience policy
 
 There is no honest way to promise that public TikTok endpoints or public RSSHub instances will never rate-limit or block automated access. VoxyTok must not rotate identities, evade CAPTCHAs, spoof user sessions, or bypass access controls.
