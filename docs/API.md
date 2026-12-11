@@ -148,7 +148,7 @@ When the public LIVE status monitor observes an offline-to-live transition, or a
 
 Only the start of a LIVE is emitted. VoxyTok does not send LIVE-ended notifications, chat messages, gifts, likes or viewer-count events. The first successful LIVE check is a silent baseline, so adding a creator who is already live does not generate a false start notification. The LIVE event uses the same webhook URL, HMAC signature, retry policy and idempotency header as video events. Its `Idempotency-Key` is stable for that LIVE room.
 
-Existing `tiktok.video.published` payloads are unchanged. A consumer that does not handle `tiktok.live.started` can ignore that event and continue processing video notifications.
+Existing `tiktok.video.published` payloads are unchanged. A consumer that does not handle `tiktok.live.started` must safely acknowledge the validated webhook with 2xx after ignoring the unsupported event; returning non-2xx causes retries.
 
 Headers:
 - `Idempotency-Key`: stable delivery UUID.
@@ -168,4 +168,4 @@ The initial retrieval paths are:
 
 The scheduler applies source-specific cooldowns, honors `Retry-After`, backs off after failures and skips sources in cooldown. It never claims that any public source is unlimited or guaranteed. A TikTok challenge, profile privacy change or upstream outage can delay detection.
 
-Video polling defaults to five minutes (configurable between 60 and 3600 seconds). LIVE polling is independent and defaults to 30 seconds (`LIVE_POLL_INTERVAL_SECONDS`, 10–300 seconds) with 32 concurrent checks by default (`LIVE_MAX_CONCURRENT_CHECKS`, 1–128). Increasing concurrency can increase TikTok rate-limit risk. These are best-effort upstream polling settings, not a guaranteed real-time push feed or end-to-end latency target.
+V1.0.0 targets a 15-second polling cadence for both video publications and LIVE starts, with up to 32 concurrent creator checks per monitor. Both schedulers revisit their due queues every second. These are internal defaults: no polling environment variables are required or read, and RC2 users do not need to add or edit Egg variables. Actual detection latency also depends on queue backlog, TikTok visibility, source response time and rate limits; 15 seconds is not an end-to-end guarantee.
