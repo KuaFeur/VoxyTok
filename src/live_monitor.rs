@@ -322,7 +322,7 @@ async fn record_success(
     }
 
     let interval_seconds = poll_interval.as_secs().max(15) as i64;
-    let jitter_seconds = (Uuid::new_v4().as_bytes()[0] % 6) as i64;
+    let jitter_seconds = (Uuid::new_v4().as_bytes()[0] % 4) as i64;
     sqlx::query(
         "UPDATE creator_live_states
          SET is_live = $2, room_id = $3, last_checked_at = NOW(),
