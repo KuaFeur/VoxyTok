@@ -541,13 +541,13 @@ async fn fetch_live_status(
                         Ok(status) => Ok(LiveStatusCheck { status, shared_cooldown: None }),
                         Err(profile_error) => {
                             if is_webcast_room_error(&profile_error) {
-                                return Err(anyhow::anyhow!("LIVE API failed ({api_error}); LIVE page fallback failed ({page_error}); profile room verification failed ({profile_error}); skipping a duplicate Webcast request through the embed fallback"));
+                                return Err(anyhow::anyhow!("LIVE API failed ({api_error}); LIVE page fallback failed ({page_error}); profile room verification failed ({profile_error:#}); skipping a duplicate Webcast request through the embed fallback"));
                             }
                             tracing::debug!(creator = %username, %profile_error, "TikTok profile page unavailable; trying the embed profile state");
                             tokio::time::timeout(Duration::from_secs(4), fetch_embed_room_status(client, username, base_url, previous_is_live.is_none())).await
                                 .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok embed profile fallback timed out after 4 seconds")))
                                 .map(|status| LiveStatusCheck { status, shared_cooldown: None })
-                                .map_err(|embed_error| anyhow::anyhow!("LIVE API failed ({api_error}); LIVE page fallback failed ({page_error}); profile room fallback failed ({profile_error}); embed profile fallback failed ({embed_error})"))
+                                .map_err(|embed_error| anyhow::anyhow!("LIVE API failed ({api_error}); LIVE page fallback failed ({page_error}); profile room fallback failed ({profile_error:#}); embed profile fallback failed ({embed_error:#})"))
                         }
                     }
                 }
