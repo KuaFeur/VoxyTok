@@ -25,6 +25,9 @@ A successful CI run is necessary but does not prove that TikTok's public pages o
 - [ ] A delayed source result is evaluated against the subscription start time, not merely the last poll time.
 - [ ] A 429 response honors `Retry-After`; host-wide cooldown prevents parallel creators from hammering the same upstream.
 - [ ] A failed source falls through to another configured adapter; all-source failure leaves the creator monitored and schedules retry.
+- [ ] Direct TikTok embed and server-rendered profile-page parsers run before the built-in 20-instance RSSHub fallback pool; at most one RSSHub instance is queried per creator poll and a host is not reused within five minutes.
+- [ ] RSSHub is treated as a resilience fallback, not the low-latency path, because public RSSHub route caches may be several minutes old; direct TikTok retrieval remains first.
+- [ ] Source and host cooldowns/rotation eligibility are loaded in batched database lookups rather than one query per RSSHub instance.
 - [ ] Private, missing, challenge and malformed profiles do not silently become successful empty baselines.
 - [ ] Poll leases recover after process termination and do not permanently strand creators.
 - [ ] Real-profile testing records the ten-video embed window limitation, any missed publications, detection latency and source failure rates over a sustained window.
