@@ -136,7 +136,7 @@ impl TikTokPublicProfileSource {
 const TIKTOK_PROFILE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 fn extract_state_script(html: &str, script_id: &str) -> Result<Value> {
-    let marker = format!("id=\\\"{script_id}\\\"");
+    let marker = format!("id=\"{script_id}\"");
     let marker_pos = html.find(&marker).ok_or_else(|| anyhow!("TikTok profile state script {script_id} is missing"))?;
     let script_start = html[marker_pos..].find('>').map(|n| marker_pos + n + 1)
         .ok_or_else(|| anyhow!("TikTok profile state script has no opening delimiter"))?;
@@ -523,7 +523,7 @@ fn attribute_value(xml: &str, tag: &str, attribute: &str) -> Option<String> {
     let start = find_local_tag(xml, tag)?;
     let end = xml[start..].find('>')? + start;
     let header = &xml[start..end];
-    let marker = format!("{attribute}=\"");
+    let marker = format!("id=\"{script_id}\"");
     let value_start = header.find(&marker)? + marker.len();
     let value_end = header[value_start..].find('"')? + value_start;
     Some(header[value_start..value_end].replace("&amp;", "&"))
