@@ -164,6 +164,7 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
             ("sourceType", "54"),
         ])
         .header(header::ACCEPT, "application/json, text/plain, */*")
+        .header(header::COOKIE, "tt-target-idc=useast1a")
         .header(header::USER_AGENT, BROWSER_UA)
         .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
         .header(header::ORIGIN, base_url.as_str().trim_end_matches('/'))
@@ -171,6 +172,7 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
         .header(header::HeaderName::from_static("sec-fetch-site"), "same-site")
         .header(header::HeaderName::from_static("sec-fetch-mode"), "cors")
         .header(header::HeaderName::from_static("sec-fetch-dest"), "empty")
+        .header(header::HeaderName::from_static("sec-fetch-ua-mobile"), "?0")
         .send().await?;
     let status = response.status();
     if status == StatusCode::TOO_MANY_REQUESTS {
@@ -240,6 +242,7 @@ async fn fetch_room_alive_status(client: &Client, room_id: &str) -> anyhow::Resu
             ("webcast_language", "en"),
         ])
         .header(header::ACCEPT, "application/json, text/plain, */*")
+        .header(header::COOKIE, "tt-target-idc=useast1a")
         .header(header::USER_AGENT, user_agent)
         .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
         .header(header::ORIGIN, "https://www.tiktok.com")
@@ -247,6 +250,7 @@ async fn fetch_room_alive_status(client: &Client, room_id: &str) -> anyhow::Resu
         .header(header::HeaderName::from_static("sec-fetch-site"), "same-site")
         .header(header::HeaderName::from_static("sec-fetch-mode"), "cors")
         .header(header::HeaderName::from_static("sec-fetch-dest"), "empty")
+        .header(header::HeaderName::from_static("sec-fetch-ua-mobile"), "?0")
         .send().await?;
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
         anyhow::bail!("TikTok room check is rate-limited");
