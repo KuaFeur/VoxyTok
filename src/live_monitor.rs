@@ -1,4 +1,3 @@
-use anyhow::Context;
 use chrono::{DateTime, Utc};
 use reqwest::{header, Client, StatusCode, Url};
 use serde_json::{json, Value};
