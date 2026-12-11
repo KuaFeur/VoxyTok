@@ -307,6 +307,7 @@ impl RssProfileSource {
 #[derive(Clone)]
 pub enum SourceAdapter {
     TikTokPublicProfile(TikTokPublicProfileSource),
+    TikTokProfilePage(TikTokProfilePageSource),
     RssHub(RssProfileSource),
 }
 
@@ -314,13 +315,14 @@ impl SourceAdapter {
     pub fn key(&self) -> String {
         match self {
             Self::TikTokPublicProfile(_) => "tiktok_public_profile".to_owned(),
+            Self::TikTokProfilePage(_) => "tiktok_profile_page".to_owned(),
             Self::RssHub(source) => format!("rsshub:{}", source.base_url.host_str().unwrap_or("unknown")),
         }
     }
 
     pub fn host_key(&self) -> String {
         match self {
-            Self::TikTokPublicProfile(_) => "tiktok.com".to_owned(),
+            Self::TikTokPublicProfile(_) | Self::TikTokProfilePage(_) => "tiktok.com".to_owned(),
             Self::RssHub(source) => format!("rsshub:{}", source.base_url.host_str().unwrap_or("unknown")),
         }
     }
@@ -332,6 +334,7 @@ impl SourceAdapter {
     pub async fn fetch_profile(&self, username: &str) -> std::result::Result<PublicProfile, SourceFailure> {
         match self {
             Self::TikTokPublicProfile(source) => source.fetch_profile(username).await,
+            Self::TikTokProfilePage(source) => source.fetch_profile(username).await,
             Self::RssHub(source) => source.fetch_profile(username).await,
         }
     }
