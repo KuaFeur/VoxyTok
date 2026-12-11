@@ -37,7 +37,7 @@ flowchart TD
 
 ## Acquisition and rate limits
 
-The initial retrieval paths are a direct TikTok embed parser and a built-in pool of 20 public RSSHub-compatible RSS/Atom instances, with any existing `RSSHUB_BASE_URLS` entries added automatically. RSSHub's TikTok route also reads TikTok's public embed page, so these are separate intermediaries/caches rather than independent underlying TikTok data providers. Per creator, at most one RSSHub instance is queried per polling cycle; an instance is not reused for five minutes. Each source has independent health state, cooldown, retry schedule and error classification. The scheduler respects `Retry-After`, applies backoff, rotates away from failed hosts and avoids hammering recently used instances.
+The initial retrieval paths are two direct TikTok parsers (the embed page and the server-rendered profile page) plus a built-in pool of 20 public RSSHub-compatible RSS/Atom instances, with any existing `RSSHUB_BASE_URLS` entries added automatically. RSSHub's TikTok route also reads TikTok's public embed page, so these are separate intermediaries/caches rather than independent underlying TikTok data providers. Per creator, at most one RSSHub instance is queried per polling cycle; an instance is not reused for five minutes. Each source has independent health state, cooldown, retry schedule and error classification. The scheduler respects `Retry-After`, applies backoff, rotates away from failed hosts and avoids hammering recently used instances.
 
 No public TikTok source is unlimited or guaranteed. TikTok can change page structures, rate-limit automated requests, challenge traffic or make a profile unavailable. VoxyTok reports degraded acquisition and retries later; it does not rotate identities, evade CAPTCHAs or bypass access controls.
 
@@ -47,7 +47,7 @@ Video and LIVE monitoring both use an internal 15-second polling target, with up
 
 - Username-only public creator onboarding.
 - Multiple acquisition adapters behind one normalized interface.
-- Direct TikTok embed parser plus 20 built-in public RSSHub-compatible fallback instances, with automatic per-creator five-minute source rotation.
+- Direct TikTok embed and server-rendered profile-page parsers, plus 20 built-in public RSSHub-compatible fallback instances with automatic per-creator five-minute source rotation.
 - Per-source health counters, latency, cooldown and failure backoff.
 - Initial synchronization baseline with no historical replay.
 - PostgreSQL video and LIVE-room deduplication with a shared durable webhook outbox.
