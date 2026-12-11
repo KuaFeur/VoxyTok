@@ -194,6 +194,53 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
     parse_status_and_room(&body)
 }
 
+fn parse_room_alive(value: &Value) -> anyhow::Result<bool> {
+    let rows = value.get("data").and_then(Value::as_array)
+        .ok_or_else(|| anyhow::anyhow!("TikTok room check response has no data array"))?;
+    let row = rows.first()
+        .ok_or_else(|| anyhow::anyhow!("TikTok room check returned no room status"))?;
+    row.get("alive").and_then(Value::as_bool)
+        .ok_or_else(|| anyhow::anyhow!("TikTok room check returned no boolean alive status"))
+}
+
+async fn fetch_room_alive_status(client: &Client, room_id: &str) -> anyhow::Result<bool> {
+    let endpoint = Url::parse("https://webcast.tiktok.com/webcast/room/check_alive/")?;
+    let user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    let device_id = (Uuid::new_v4().as_u128() % 80_000_000_000_000_000_000u128
+        + 10_000_000_000_000_000_000u128).to_string();
+    let response = client.get(endpoint)
+        .query(&[
+            ("aid", "1988"),
+            ("app_name", "tiktok_web"),
+            ("browser_language", "en-US"),
+            ("browser_name", "Mozilla"),
+            ("browser_online", "true"),
+            ("browser_platform", "Win32"),
+            ("browser_version", user_agent),
+            ("channel", "tiktok_web"),
+            ("cookie_enabled", "true"),
+            ("device_id", device_id.as_str()),
+            ("device_platform", "web"),
+            ("room_ids", room_id),
+            ("tz_name", "Europe/Paris"),
+        ])
+        .header(header::ACCEPT, "application/json, text/plain, */*")
+        .header(header::USER_AGENT, user_agent)
+        .header(header::REFERER, "https://www.tiktok.com/")
+        .send().await?;
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        anyhow::bail!("TikTok room check is rate-limited");
+    }
+    if response.status() == StatusCode::FORBIDDEN {
+        anyhow::bail!("TikTok room check denied access (HTTP 403)");
+    }
+    if !response.status().is_success() {
+        anyhow::bail!("TikTok room check returned HTTP {}", response.status());
+    }
+    let body: Value = response.json().await?;
+    parse_room_alive(&body)
+}
+
 async fn fetch_page_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
     let page_url = base_url.join(&format!("/@{username}/live"))?;
     let response = client.get(page_url)
@@ -223,6 +270,23 @@ async fn fetch_page_status(client: &Client, username: &str, base_url: &Url) -> a
 
 async fn fetch_live_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
     match fetch_api_status(client, username, base_url).await {
+        Ok(status) if status.is_live => {
+            let Some(room_id) = status.room_id.as_deref() else {
+                return Err(anyhow::anyhow!("TikTok reports LIVE without a room ID"));
+            };
+            match fetch_room_alive_status(client, room_id).await {
+                Ok(true) => Ok(status),
+                Ok(false) => {
+                    tracing::warn!(creator = %username, room_id, "TikTok LIVE API and room-alive endpoint disagree; checking public LIVE page");
+                    fetch_page_status(client, username, base_url).await
+                        .map_err(|page_error| anyhow::anyhow!("LIVE API reports active room {room_id}, room-alive endpoint reports offline, and public page fallback failed ({page_error})"))
+                }
+                Err(error) => {
+                    tracing::debug!(creator = %username, %error, "TikTok room-alive confirmation unavailable; keeping successful LIVE API result");
+                    Ok(status)
+                }
+            }
+        }
         Ok(status) => Ok(status),
         Err(api_error) => {
             if shared_cooldown_seconds(&api_error.to_string()).is_some() {
@@ -510,6 +574,13 @@ mod tests {
         assert!(!is_new_live_session(Some(true), Some("room-a"), &same));
         assert!(is_new_live_session(Some(true), Some("room-a"), &next));
         assert!(!is_new_live_session(Some(true), Some("room-a"), &offline));
+    }
+
+    #[test]
+    fn parses_tiktok_room_alive_response() {
+        assert!(parse_room_alive(&json!({"data":[{"room_id":"123","alive":true}]})).unwrap());
+        assert!(!parse_room_alive(&json!({"data":[{"room_id":"123","alive":false}]})).unwrap());
+        assert!(parse_room_alive(&json!({"data":[{"room_id":"123","alive":null}]})).is_err());
     }
 
     #[test]
