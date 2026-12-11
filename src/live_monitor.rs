@@ -363,7 +363,8 @@ async fn fetch_live_status(
                 return Err(api_error);
             }
             tracing::debug!(creator = %username, %api_error, "TikTok LIVE API lookup failed; trying the public LIVE page");
-            fetch_page_status(client, username, base_url).await
+            tokio::time::timeout(STATUS_REQUEST_TIMEOUT, fetch_page_status(client, username, base_url)).await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok LIVE page fallback timed out after 5 seconds")))
                 .map(|status| LiveStatusCheck { status, shared_cooldown: None })
                 .map_err(|page_error| anyhow::anyhow!("LIVE API failed ({api_error}); public page fallback failed ({page_error})"))
         }
