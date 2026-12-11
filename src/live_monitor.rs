@@ -165,7 +165,7 @@ const TIKTOK_HTTP_PARAMS: &[(&str, &str)] = &[
     ("region", "FR"),
     ("device_platform", "web_pc"),
     ("user_is_login", "false"),
-    ("webcast_language", "fr"),
+    ("webcast_language", "en-US"),
     ("msToken", ""),
     ("staleTime", "600000"),
 ];
@@ -197,7 +197,6 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
     let response = apply_tiktok_web_headers(client.get(endpoint), base_url.origin().ascii_serialization().as_str(), referer.as_str())
         .query(TIKTOK_HTTP_PARAMS)
         .query(&[
-            ("webcast_language", "en-US"),
             ("uniqueId", username),
             ("sourceType", "54"),
         ])
@@ -242,7 +241,6 @@ async fn fetch_room_alive_status(client: &Client, room_id: &str) -> anyhow::Resu
     let response = apply_tiktok_web_headers(client.get(endpoint), origin, referer)
         .query(TIKTOK_HTTP_PARAMS)
         .query(&[
-            ("webcast_language", "en-US"),
             ("room_ids", room_id),
         ])
         .send().await?;
@@ -294,10 +292,12 @@ async fn fetch_page_status(client: &Client, username: &str, base_url: &Url) -> a
 fn profile_room_id(value: &Value) -> anyhow::Result<Option<String>> {
     let user = value.pointer("/__DEFAULT_SCOPE__/webapp.user-detail/userInfo/user")
         .ok_or_else(|| anyhow::anyhow!("TikTok profile state does not contain userInfo.user"))?;
-    let room_id = user.get("roomId")
-        .and_then(|value| value.as_str().map(str::to_owned)
-            .or_else(|| value.as_i64().map(|number| number.to_string()))
-            .or_else(|| value.as_u64().map(|number| number.to_string())))
+    let raw_room_id = user.get("roomId")
+        .ok_or_else(|| anyhow::anyhow!("TikTok profile state does not expose a roomId"))?;
+    let room_id = raw_room_id
+        .as_str().map(str::to_owned)
+        .or_else(|| raw_room_id.as_i64().map(|number| number.to_string()))
+        .or_else(|| raw_room_id.as_u64().map(|number| number.to_string()))
         .filter(|value| !value.is_empty() && value != "0");
     Ok(room_id)
 }
@@ -864,13 +864,14 @@ mod tests {
     }
 
     #[test]
-    fn tiktok_web_defaults_include_required_live_api_parameters() {
+    fn tiktok_http_defaults_match_public_room_lookup_parameters() {
         assert!(TIKTOK_HTTP_PARAMS.contains(&("aid", "1988")));
         assert!(TIKTOK_HTTP_PARAMS.contains(&("app_name", "tiktok_web")));
-        assert!(TIKTOK_HTTP_PARAMS.contains(&("device_platform", "web")));
-        assert!(TIKTOK_HTTP_PARAMS.contains(&("from_page", "user")));
-        assert!(TIKTOK_HTTP_PARAMS.contains(&("resp_content_type", "protobuf")));
-        assert!(TIKTOK_HTTP_PARAMS.contains(&("webcast_sdk_version", "1.3.0")));
+        assert!(TIKTOK_HTTP_PARAMS.contains(&("device_platform", "web_pc")));
+        assert!(TIKTOK_HTTP_PARAMS.contains(&("user_is_login", "false")));
+        assert!(TIKTOK_HTTP_PARAMS.contains(&("staleTime", "600000")));
+        assert!(!TIKTOK_HTTP_PARAMS.iter().any(|(name, _)| *name == "identity"));
+        assert!(!TIKTOK_HTTP_PARAMS.iter().any(|(name, _)| *name == "resp_content_type"));
         assert!(!TIKTOK_HTTP_PARAMS.iter().any(|(name, _)| *name == "device_id"));
     }
 
