@@ -909,6 +909,21 @@ mod tests {
     }
 
     #[test]
+    fn room_info_start_timestamp_supports_seconds_and_milliseconds() {
+        let seconds = json!({"data":{"room_info":{"create_time":1710000000}}});
+        let millis = json!({"data":{"room":{"createTime":"1710000000000"}}});
+        assert_eq!(parse_room_started_at(&seconds), DateTime::from_timestamp(1710000000, 0));
+        assert_eq!(parse_room_started_at(&millis), DateTime::from_timestamp(1710000000, 0));
+    }
+
+    #[test]
+    fn room_info_failures_are_scoped_to_the_webcast_host() {
+        let error = anyhow::anyhow!("TikTok room info is rate-limited (Retry-After: 30)");
+        assert!(is_webcast_room_error(&error));
+        assert_eq!(cooldown_host_for_error(&error.to_string()), "webcast.tiktok.com");
+    }
+
+    #[test]
     fn profile_room_id_uses_public_user_detail_state_and_rejects_zero() {
         let live = json!({"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{"roomId":"123456"}}}}});
         let offline = json!({"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{"roomId":"0"}}}}});
