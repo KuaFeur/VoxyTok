@@ -264,8 +264,11 @@ async fn fetch_room_alive_status(client: &Client, room_id: &str) -> anyhow::Resu
 async fn fetch_page_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
     let page_url = base_url.join(&format!("/@{username}/live"))?;
     let response = client.get(page_url)
-        .header(header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36")
+        .header(header::USER_AGENT, TIKTOK_WEB_USER_AGENT)
         .header(header::ACCEPT, "text/html,application/xhtml+xml")
+        .header(header::ACCEPT_LANGUAGE, "en-US,en; q=0.9")
+        .header(header::REFERER, base_url.as_str())
+        .header(header::CACHE_CONTROL, "max-age=0")
         .send().await?;
     let status = response.status();
     if status == StatusCode::TOO_MANY_REQUESTS {
