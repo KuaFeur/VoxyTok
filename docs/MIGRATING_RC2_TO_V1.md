@@ -127,7 +127,7 @@ A bot that does not implement the new event may ignore it and continue processin
 
 ## Detection expectations
 
-LIVE status monitoring is independent from video polling. Both monitors target a 15-second polling cadence, with up to 32 concurrent lookups per monitor. LIVE cadence and concurrency are internal defaults; no new Egg variables are required. The existing `PUBLIC_POLL_INTERVAL_SECONDS` setting remains optional and defaults to 15 seconds. This is an upstream check interval, not an end-to-end latency guarantee.
+LIVE status monitoring is independent from video polling. Both monitors target a 15-second polling cadence, with up to 32 concurrent lookups per monitor. LIVE cadence and concurrency are internal defaults; no new Egg variables are required. Both polling cadences are internal defaults; no polling Egg variables are required or read. This is an upstream check interval, not an end-to-end latency guarantee.
 
 The monitor uses TikTok's public LIVE status endpoint and falls back to the public LIVE page when the API lookup fails for a retryable/non-rate-limit reason. TikTok rate limits and access challenges trigger a shared host cooldown; unknown or malformed statuses are never interpreted as offline.
 
