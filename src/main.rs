@@ -435,7 +435,7 @@ async fn main() -> anyhow::Result<()> {
         if base.scheme() != "https" || base.host_str().is_none() {
             anyhow::bail!("RSSHUB_BASE_URLS entries must be HTTPS URLs");
         }
-        let key = base.as_str().trim_end_matches('/').to_owned();
+        let key = base.origin().ascii_serialization();
         if !seen_rss_bases.insert(key) { continue; }
         public_sources.push(sources::SourceAdapter::RssHub(sources::RssProfileSource::new(source_http.clone(), base)));
     }
