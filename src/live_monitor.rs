@@ -136,57 +136,73 @@ fn extract_embedded_state(html: &str) -> anyhow::Result<Value> {
     anyhow::bail!("TikTok LIVE page does not expose a parseable embedded state")
 }
 
+const TIKTOK_WEB_PARAMS: &[(&str, &str)] = &[
+    ("aid", "1988"),
+    ("app_language", "en-US"),
+    ("app_name", "tiktok_web"),
+    ("browser_language", "en"),
+    ("browser_name", "Mozilla"),
+    ("browser_online", "true"),
+    ("browser_platform", "Win32"),
+    ("browser_version", "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/102.0.5005.63 Safari/537.36"),
+    ("cookie_enabled", "true"),
+    ("cursor", ""),
+    ("internal_ext", ""),
+    ("device_platform", "web"),
+    ("focus_state", "true"),
+    ("from_page", "user"),
+    ("history_len", "4"),
+    ("is_fullscreen", "false"),
+    ("is_page_visible", "true"),
+    ("did_rule", "3"),
+    ("fetch_rule", "1"),
+    ("identity", "audience"),
+    ("last_rtt", "0"),
+    ("live_id", "12"),
+    ("resp_content_type", "protobuf"),
+    ("screen_height", "1152"),
+    ("screen_width", "2048"),
+    ("tz_name", "Europe/Berlin"),
+    ("referer", "https://www.tiktok.com/"),
+    ("root_referer", "https://www.tiktok.com/"),
+    ("msToken", ""),
+    ("version_code", "180800"),
+    ("webcast_sdk_version", "1.3.0"),
+    ("update_version_code", "1.3.0"),
+];
+
+const TIKTOK_WEB_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/102.0.5005.63 Safari/537.36";
+
+fn apply_tiktok_web_headers(
+    request: reqwest::RequestBuilder,
+    origin: &str,
+    referer: &str,
+) -> reqwest::RequestBuilder {
+    request
+        .header(header::ACCEPT, "text/html,application/json,application/protobuf")
+        .header(header::USER_AGENT, TIKTOK_WEB_USER_AGENT)
+        .header(header::ACCEPT_LANGUAGE, "en-US,en; q=0.9")
+        .header(header::ORIGIN, origin)
+        .header(header::REFERER, referer)
+        .header(header::CACHE_CONTROL, "max-age=0")
+        .header(header::HeaderName::from_static("authority"), "www.tiktok.com")
+}
+
 async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
     let endpoint = base_url.join("/api-live/user/room/")?;
     let referer = base_url.join(&format!("/@{username}/live"))?;
-    let device_id = (Uuid::new_v4().as_u128() % 80_000_000_000_000_000_000u128
-        + 10_000_000_000_000_000_000u128).to_string();
-    const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
-    // TikTok rejects the minimal uniqueId/sourceType request with
-    // statusCode 19881005 (params_error). Match the public web client's
-    // baseline parameters instead of relying on the two route-specific ones.
-    let response = client.get(endpoint)
+    // Keep the full set of known-good web-client defaults together. The
+    // endpoint's route-specific parameters are only uniqueId and sourceType;
+    // arbitrary device IDs, region overrides and synthetic cookies can cause
+    // TikTok to reject otherwise valid requests with params_error.
+    let response = apply_tiktok_web_headers(client.get(endpoint), base_url.origin().ascii_serialization().as_str(), referer.as_str())
+        .query(TIKTOK_WEB_PARAMS)
         .query(&[
-            ("aid", "1988"),
-            ("app_language", "en"),
-            ("app_name", "tiktok_web"),
-            ("browser_language", "en-US"),
-            ("browser_name", "Mozilla"),
-            ("browser_online", "true"),
-            ("browser_platform", "Win32"),
-            ("browser_version", "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"),
-            ("channel", "tiktok_web"),
-            ("cookie_enabled", "true"),
-            ("device_id", device_id.as_str()),
-            ("device_platform", "web_pc"),
-            ("focus_state", "true"),
-            ("from_page", ""),
-            ("history_len", "4"),
-            ("is_fullscreen", "false"),
-            ("is_page_visible", "true"),
-            ("msToken", ""),
-            ("screen_height", "1080"),
-            ("screen_width", "1920"),
-            ("tz_name", "Europe/Paris"),
-            ("webcast_language", "en"),
-            ("data_collection_enabled", "true"),
-            ("os", "windows"),
-            ("priority_region", "FR"),
-            ("region", "FR"),
-            ("user_is_login", "false"),
+            ("webcast_language", "en-US"),
             ("uniqueId", username),
             ("sourceType", "54"),
         ])
-        .header(header::ACCEPT, "application/json, text/plain, */*")
-        .header(header::COOKIE, "tt-target-idc=useast1a")
-        .header(header::USER_AGENT, BROWSER_UA)
-        .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
-        .header(header::ORIGIN, base_url.as_str().trim_end_matches('/'))
-        .header(header::REFERER, referer.as_str())
-        .header(header::HeaderName::from_static("sec-fetch-site"), "same-site")
-        .header(header::HeaderName::from_static("sec-fetch-mode"), "cors")
-        .header(header::HeaderName::from_static("sec-fetch-dest"), "empty")
-        .header(header::HeaderName::from_static("sec-fetch-ua-mobile"), "?0")
         .send().await?;
     let status = response.status();
     if status == StatusCode::TOO_MANY_REQUESTS {
@@ -210,6 +226,18 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
     parse_status_and_room(&body)
 }
 
+
+#[cfg(test)]
+fn tiktok_web_defaults_include_required_live_api_parameters() {
+    assert!(TIKTOK_WEB_PARAMS.contains(&("aid", "1988")));
+    assert!(TIKTOK_WEB_PARAMS.contains(&("app_name", "tiktok_web")));
+    assert!(TIKTOK_WEB_PARAMS.contains(&("device_platform", "web")));
+    assert!(TIKTOK_WEB_PARAMS.contains(&("from_page", "user")));
+    assert!(TIKTOK_WEB_PARAMS.contains(&("resp_content_type", "protobuf")));
+    assert!(TIKTOK_WEB_PARAMS.contains(&("webcast_sdk_version", "1.3.0")));
+    assert!(!TIKTOK_WEB_PARAMS.iter().any(|(name, _)| *name == "device_id"));
+}
+
 fn parse_room_alive(value: &Value) -> anyhow::Result<bool> {
     let rows = value.get("data").and_then(Value::as_array)
         .ok_or_else(|| anyhow::anyhow!("TikTok room check response has no data array"))?;
@@ -221,50 +249,14 @@ fn parse_room_alive(value: &Value) -> anyhow::Result<bool> {
 
 async fn fetch_room_alive_status(client: &Client, room_id: &str) -> anyhow::Result<bool> {
     let endpoint = Url::parse("https://webcast.tiktok.com/webcast/room/check_alive/")?;
-    let user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
-    let device_id = (Uuid::new_v4().as_u128() % 80_000_000_000_000_000_000u128
-        + 10_000_000_000_000_000_000u128).to_string();
-    let response = client.get(endpoint)
+    let origin = "https://www.tiktok.com";
+    let referer = "https://www.tiktok.com/";
+    let response = apply_tiktok_web_headers(client.get(endpoint), origin, referer)
+        .query(TIKTOK_WEB_PARAMS)
         .query(&[
-            ("aid", "1988"),
-            ("app_language", "en"),
-            ("app_name", "tiktok_web"),
-            ("browser_language", "en-US"),
-            ("browser_name", "Mozilla"),
-            ("browser_online", "true"),
-            ("browser_platform", "Win32"),
-            ("browser_version", "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"),
-            ("channel", "tiktok_web"),
-            ("cookie_enabled", "true"),
-            ("data_collection_enabled", "true"),
-            ("device_id", device_id.as_str()),
-            ("device_platform", "web_pc"),
-            ("focus_state", "true"),
-            ("from_page", ""),
-            ("history_len", "4"),
-            ("is_fullscreen", "false"),
-            ("is_page_visible", "true"),
-            ("msToken", ""),
-            ("os", "windows"),
-            ("priority_region", "FR"),
-            ("region", "FR"),
+            ("webcast_language", "en-US"),
             ("room_ids", room_id),
-            ("screen_height", "1080"),
-            ("screen_width", "1920"),
-            ("tz_name", "Europe/Paris"),
-            ("user_is_login", "false"),
-            ("webcast_language", "en"),
         ])
-        .header(header::ACCEPT, "application/json, text/plain, */*")
-        .header(header::COOKIE, "tt-target-idc=useast1a")
-        .header(header::USER_AGENT, user_agent)
-        .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
-        .header(header::ORIGIN, "https://www.tiktok.com")
-        .header(header::REFERER, "https://www.tiktok.com/")
-        .header(header::HeaderName::from_static("sec-fetch-site"), "same-site")
-        .header(header::HeaderName::from_static("sec-fetch-mode"), "cors")
-        .header(header::HeaderName::from_static("sec-fetch-dest"), "empty")
-        .header(header::HeaderName::from_static("sec-fetch-ua-mobile"), "?0")
         .send().await?;
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
         anyhow::bail!("TikTok room check is rate-limited");
