@@ -134,16 +134,20 @@ Use a public test creator account that you control and can start a LIVE on.
 
 1. Use the built-in 15-second LIVE polling cadence and 32 concurrent checks; no LIVE Egg variables should be configured.
 2. Start a TikTok LIVE on the test account, then add that creator through the normal `POST /api/v1/creators` flow. No additional LIVE subscription or bot-side setting is required.
-3. Confirm the first successful LIVE check records the active room silently and sends no start notification.
-4. End that LIVE; confirm no webhook is emitted for the end.
-5. Start a new TikTok LIVE and record the actual start time.
-6. Confirm exactly one `tiktok.live.started` webhook is received with the expected creator username, room ID and public LIVE URL.
-7. Keep the same LIVE running through several status checks. Confirm no duplicate start notification is sent for that room ID.
-8. Restart VoxyTok while that same LIVE is still active. Confirm the persisted room state prevents a second notification.
-9. End the test LIVE and start a later session. Confirm the new room ID produces one new start notification. VoxyTok does not send an event when the previous LIVE ends.
-10. Record the LIVE start time, detection time, webhook receipt time and observed latency. Repeat with multiple creators and over a sustained test window.
-11. During a controlled test, inspect logs and verify that an upstream rate limit/access challenge pauses TikTok LIVE checks through a shared host cooldown rather than triggering a burst of fallback requests.
-12. Run a synthetic scheduler/load test with 100, 500 and 1,000 monitored creators. Record completed checks per second, oldest due-creator queue age, P50/P95 check-start delay, request failures and 429 frequency. Do not use production TikTok endpoints for an artificial high-volume load test.
+3. Confirm the first successful LIVE check records the active room silently and sends no start notification when the room began before monitoring was enabled.
+4. In a separate run, register an offline creator immediately before its scheduled first check, start a LIVE before that check completes, and confirm the first observation emits one start event when TikTok provides a start timestamp at or after monitoring activation.
+5. End that LIVE; confirm no webhook is emitted for the end.
+6. Start a new TikTok LIVE and record the actual start time.
+7. Confirm exactly one `tiktok.live.started` webhook is received with the expected creator username, room ID and public LIVE URL.
+8. Keep the same LIVE running through several status checks. Confirm no duplicate start notification is sent for that room ID.
+9. Restart VoxyTok while that same LIVE is still active. Confirm the persisted room state prevents a second notification.
+10. End the test LIVE and start a later session. Confirm the new room ID produces one new start notification. VoxyTok does not send an event when the previous LIVE ends.
+11. Record the LIVE start time, detection time, webhook receipt time and observed latency. Repeat with multiple creators and over a sustained test window.
+12. During a controlled test, inspect logs and verify that a `www.tiktok.com` rate limit pauses primary LIVE checks, while a `webcast.tiktok.com` rate limit pauses only secondary room confirmation and does not stop primary status checks.
+13. Keep the same LIVE room running through repeated checks. Confirm the primary status endpoint is queried each cycle but the secondary room-alive endpoint is called only for a newly observed or changed room, and is skipped while its host cooldown is active.
+14. Simulate a stalled upstream on a disposable test instance. Confirm the primary status request and public-page fallback each time out after five seconds rather than occupying a worker for the full HTTP client timeout.
+15. Run a synthetic scheduler/load test with 100, 500 and 1,000 monitored creators. Record completed checks per second, oldest due-creator queue age, P50/P95 check-start delay, request failures and 429 frequency. Do not use production TikTok endpoints for an artificial high-volume load test.
+16. On a disposable instance, block or simulate failure of the primary `/api-live/user/room/` request and the `/@username/live` page separately. Confirm the public-profile fallback parses `__DEFAULT_SCOPE__/webapp.user-detail/userInfo/user.roomId`, then the final embed fallback parses `__FRONTITY_CONNECT_STATE__` / `userInfo.user.roomId`. Both candidates must be verified with `webcast.tiktok.com/webcast/room/check_alive/`; never treat a stale/non-zero room ID as LIVE without a positive room-alive response. For a first observation, confirm that a positive room-alive check is followed by `/webcast/room/info` and that its `create_time`/`createTime` is parsed before the start event is evaluated against `monitoring_started_at`. If room info is unavailable, the check must fail and retry rather than silently marking an un-timestamped active room as already live.
 
 A LIVE that starts and ends entirely between polling checks may be missed. Do not claim real-time guarantees from the configured interval alone.
 
@@ -178,7 +182,9 @@ Never test restore by overwriting the production data directory.
 - [ ] A later LIVE session produces one new start notification.
 - [ ] LIVE detection latency is measured across multiple test sessions.
 - [ ] Scheduler throughput and queue delay are measured at 100, 500 and 1,000 creators.
-- [ ] Rate-limit cooldown prevents a burst of retries across all creators.
+- [ ] Rate-limit cooldown is scoped to the blocked TikTok host; a blocked secondary room-check host does not suspend primary LIVE status checks.
+- [ ] An unchanged LIVE room does not trigger a secondary room-alive request on every poll.
+- [ ] Stalled primary and fallback requests are bounded by the five-second timeout.
 - [ ] Restart preserves creators and delivery history.
 - [ ] Backup restore succeeds on a separate disposable instance.
 

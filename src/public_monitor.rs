@@ -7,6 +7,17 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 use crate::sources::{PublicProfile, SourceAdapter, SourceFailure};
 
+const RSS_SOURCE_ROTATION_WINDOW_SECONDS: i64 = 300;
+
+fn rss_source_rotation_offset(creator_id: Uuid, source_count: usize) -> usize {
+    if source_count == 0 { 0 } else { (creator_id.as_u128() % source_count as u128) as usize }
+}
+
+#[cfg(test)]
+fn rss_source_recently_attempted(last_attempt: Option<&DateTime<Utc>>, now: &DateTime<Utc>) -> bool {
+    last_attempt.is_some_and(|last| now.signed_duration_since(last.to_owned()) < ChronoDuration::seconds(RSS_SOURCE_ROTATION_WINDOW_SECONDS))
+}
+
 #[derive(Clone, FromRow)]
 struct DueCreator {
     id: Uuid,
@@ -22,6 +33,14 @@ fn retry_seconds(failures: i32) -> i64 {
     60_i64.saturating_mul(1_i64 << failures.clamp(0, 6)).min(3600)
 }
 
+fn poll_failure_delay_seconds(poll_interval: Duration, has_rss_sources: bool, rss_attempted: bool, failures: i32) -> i64 {
+    if has_rss_sources || rss_attempted {
+        poll_interval.as_secs().max(15) as i64
+    } else {
+        retry_seconds(failures)
+    }
+}
+
 fn failure_details(error: &SourceFailure) -> (String, String, i64) {
     match error {
         SourceFailure::RateLimited { retry_after } => (
@@ -35,16 +54,23 @@ fn failure_details(error: &SourceFailure) -> (String, String, i64) {
     }
 }
 
-async fn source_is_cooling_down(db: &PgPool, creator_id: Uuid, source_key: &str) -> anyhow::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM creator_source_states WHERE creator_id=$1 AND source_key=$2 AND status='cooldown' AND next_attempt_at>NOW())"
-    ).bind(creator_id).bind(source_key).fetch_one(db).await.map_err(Into::into)
-}
-
-async fn host_is_cooling_down(db: &PgPool, host_key: &str) -> anyhow::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM source_host_states WHERE host_key=$1 AND next_attempt_at>NOW())"
-    ).bind(host_key).fetch_one(db).await.map_err(Into::into)
+async fn load_source_blocklists(
+    db: &PgPool,
+    creator_id: Uuid,
+    sources: &[SourceAdapter],
+) -> anyhow::Result<(HashSet<String>, HashSet<String>)> {
+    let source_keys = sources.iter().map(SourceAdapter::key).collect::<Vec<_>>();
+    let host_keys = sources.iter().map(SourceAdapter::host_key).collect::<Vec<_>>();
+    let blocked_sources = sqlx::query_scalar::<_, String>(
+        "SELECT source_key FROM creator_source_states
+         WHERE creator_id=$1 AND source_key=ANY($2)
+           AND ((status='cooldown' AND next_attempt_at>NOW())
+             OR (source_key LIKE 'rsshub:%' AND last_attempt_at>NOW()-($3*INTERVAL '1 second')))"
+    ).bind(creator_id).bind(source_keys).bind(RSS_SOURCE_ROTATION_WINDOW_SECONDS).fetch_all(db).await?;
+    let blocked_hosts = sqlx::query_scalar::<_, String>(
+        "SELECT host_key FROM source_host_states WHERE host_key=ANY($1) AND next_attempt_at>NOW()"
+    ).bind(host_keys).fetch_all(db).await?;
+    Ok((blocked_sources.into_iter().collect(), blocked_hosts.into_iter().collect()))
 }
 
 async fn record_host_success(db: &PgPool, host_key: &str) -> anyhow::Result<()> {
@@ -170,10 +196,28 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
     let poll_started = std::time::Instant::now();
     let mut last_error = None;
     let mut empty_feed_candidate: Option<(PublicProfile, String)> = None;
-    for source in sources {
+    let has_rss_sources = sources.iter().any(SourceAdapter::is_rsshub);
+    let mut rss_attempted = false;
+    // Load source/host cooldowns in two queries rather than querying PostgreSQL
+    // once or twice for every RSSHub instance in the 20-host pool.
+    let (blocked_source_keys, blocked_host_keys) = load_source_blocklists(db, creator.id, sources).await?;
+    // Keep direct TikTok paths first, but hash each creator's RSSHub starting
+    // offset so a large batch does not send every first fallback to rsshub.app.
+    let direct_sources = sources.iter().filter(|source| !source.is_rsshub()).collect::<Vec<_>>();
+    let rss_sources = sources.iter().filter(|source| source.is_rsshub()).collect::<Vec<_>>();
+    let rss_offset = rss_source_rotation_offset(creator.id, rss_sources.len());
+    let ordered_sources = direct_sources.into_iter()
+        .chain(rss_sources.iter().cycle().skip(rss_offset).take(rss_sources.len()).copied())
+        .collect::<Vec<_>>();
+    for source in ordered_sources {
         let source_key = source.key();
         let host_key = source.host_key();
-        if source_is_cooling_down(db, creator.id, &source_key).await? || host_is_cooling_down(db, &host_key).await? { continue; }
+        if blocked_source_keys.contains(&source_key) || blocked_host_keys.contains(&host_key) { continue; }
+        let is_rsshub = source.is_rsshub();
+        if is_rsshub {
+            if rss_attempted { continue; }
+            rss_attempted = true;
+        }
         let started = std::time::Instant::now();
         match source.fetch_profile(&creator.username).await {
             Ok(profile) => {
@@ -184,6 +228,9 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
                     if empty_feed_candidate.is_none() {
                         empty_feed_candidate = Some((profile, source_key));
                     }
+                    // Query at most one RSSHub instance per creator poll. The next
+                    // poll rotates to another host instead of exhausting the pool.
+                    if is_rsshub { break; }
                     continue;
                 }
                 let count = ingest_profile(db, &creator, profile, &source_key, poll_interval).await?;
@@ -196,6 +243,9 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
                     tracing::error!(%write_error, creator=%creator.username, source=%source_key, "could not persist source cooldown; continuing with fallback adapters");
                 }
                 last_error = Some(format!("{}: {:?}", source_key, error));
+                // A failed RSSHub instance is cooled down; try a different one
+                // on the next 15-second creator cycle, not in the same burst.
+                if is_rsshub { break; }
             }
         }
     }
@@ -210,7 +260,7 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
         return Ok(());
     };
     let failed = sqlx::query("UPDATE creators SET poll_lease_until=NULL,poll_failures=poll_failures+1,next_poll_at=NOW()+($2*INTERVAL '1 second'),last_error=$3 WHERE id=$1 AND poll_lease_until=$4")
-        .bind(creator.id).bind(retry_seconds(creator.poll_failures)).bind(message.chars().take(1000).collect::<String>()).bind(lease_until).execute(db).await?;
+        .bind(creator.id).bind(poll_failure_delay_seconds(poll_interval, has_rss_sources, rss_attempted, creator.poll_failures)).bind(message.chars().take(1000).collect::<String>()).bind(lease_until).execute(db).await?;
     if failed.rows_affected() == 0 {
         tracing::warn!(creator=%creator.username, "public profile poll failed after its lease was replaced; failure state was not overwritten");
     }
@@ -290,6 +340,31 @@ pub async fn run(db: PgPool, sources: Vec<SourceAdapter>, poll_interval: Duratio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rss_pool_keeps_polling_cadence_when_no_instance_is_eligible() {
+        assert_eq!(poll_failure_delay_seconds(Duration::from_secs(15), true, false, 5), 15);
+        assert_eq!(poll_failure_delay_seconds(Duration::from_secs(30), true, true, 5), 30);
+        assert_eq!(poll_failure_delay_seconds(Duration::from_secs(15), false, false, 2), 240);
+    }
+
+    #[test]
+    fn rss_source_start_offsets_distribute_creators_across_the_pool() {
+        let offsets = (0..20u128)
+            .map(|id| rss_source_rotation_offset(Uuid::from_u128(id), 20))
+            .collect::<HashSet<_>>();
+        assert_eq!(offsets.len(), 20);
+    }
+
+    #[test]
+    fn rss_sources_are_not_reused_within_five_minutes() {
+        let now = Utc::now();
+        let recent = now - ChronoDuration::minutes(4);
+        let old = now - ChronoDuration::minutes(5);
+        assert!(rss_source_recently_attempted(Some(&recent), &now));
+        assert!(!rss_source_recently_attempted(Some(&old), &now));
+        assert!(!rss_source_recently_attempted(None, &now));
+    }
 
     #[test]
     fn first_sync_and_old_feed_items_never_emit() {

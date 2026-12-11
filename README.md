@@ -31,13 +31,13 @@ flowchart TD
 
 1. Your bot calls `POST /api/v1/creators` with `{"username":"@creator"}`.
 2. VoxyTok schedules a first public-profile lookup.
-3. The first successful video lookup establishes a baseline; historical videos are not replayed. The first LIVE check also establishes a silent baseline if the creator is already live.
+3. The first successful video lookup establishes a baseline; historical videos are not replayed. On the first LIVE check, an already-live creator remains silent, while a LIVE whose TikTok start timestamp is at or after monitoring activation can still produce its start event.
 4. Later video discoveries and observed LIVE starts are normalized, deduplicated and queued.
 5. VoxyTok sends signed webhook events to the one destination configured for this instance. Video and LIVE-start events have separate monitors and event types.
 
 ## Acquisition and rate limits
 
-The initial retrieval paths are a direct TikTok embed parser and several RSSHub-compatible RSS/Atom instances. RSSHub's TikTok route also reads TikTok's public embed page, so these are separate intermediaries/caches rather than independent underlying TikTok data providers. Each source has independent health state, cooldown, retry schedule and error classification. The scheduler respects `Retry-After`, applies backoff and avoids hammering sources that are failing.
+The initial retrieval paths are two direct TikTok parsers (the embed page and the server-rendered profile page) plus a built-in pool of 20 public RSSHub-compatible RSS/Atom instances, with any existing `RSSHUB_BASE_URLS` entries added automatically. The two direct parsers use distinct public page renderings but share TikTok's upstream and host-wide cooldown. RSSHub's TikTok route also reads TikTok's public embed page, so RSSHub instances are separate intermediaries/caches rather than independent underlying TikTok data providers. RSSHub's default route-cache expiry is five minutes, so the RSSHub pool is a resilience fallback, not the low-latency path; direct TikTok retrieval remains first. Per creator, at most one RSSHub instance is queried per polling cycle; an instance is not reused for five minutes. Each source has independent health state, cooldown, retry schedule and error classification. The scheduler respects `Retry-After`, applies backoff, rotates away from failed hosts and avoids hammering recently used instances.
 
 No public TikTok source is unlimited or guaranteed. TikTok can change page structures, rate-limit automated requests, challenge traffic or make a profile unavailable. VoxyTok reports degraded acquisition and retries later; it does not rotate identities, evade CAPTCHAs or bypass access controls.
 
@@ -47,7 +47,7 @@ Video and LIVE monitoring both use an internal 15-second polling target, with up
 
 - Username-only public creator onboarding.
 - Multiple acquisition adapters behind one normalized interface.
-- Direct TikTok embed parser and several RSSHub-compatible RSS/Atom fallback instances.
+- Direct TikTok embed and server-rendered profile-page parsers, plus 20 built-in public RSSHub-compatible fallback instances with automatic per-creator five-minute source rotation.
 - Per-source health counters, latency, cooldown and failure backoff.
 - Initial synchronization baseline with no historical replay.
 - PostgreSQL video and LIVE-room deduplication with a shared durable webhook outbox.

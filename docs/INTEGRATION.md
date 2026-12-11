@@ -27,7 +27,7 @@ const creator = await response.json();
 // Persist creator.id in your own database if you need to manage this subscription.
 ```
 
-The first successful source lookup creates a baseline without replaying the creator's existing catalogue. Later video discoveries and detected LIVE starts are sent to your webhook.
+The first successful video lookup creates a baseline without replaying the creator's existing catalogue. For LIVE monitoring, an already-live creator is not replayed; however, if the first successful check observes a room whose TikTok start timestamp is at or after `monitoring_started_at`, its `tiktok.live.started` event is still emitted. If TikTok omits the room start timestamp, the first LIVE observation remains a silent baseline. Later detected LIVE starts are sent to your webhook.
 
 ## Inspect monitoring health
 
