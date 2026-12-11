@@ -165,13 +165,13 @@ const TIKTOK_HTTP_PARAMS: &[(&str, &str)] = &[
     ("region", "FR"),
     ("device_platform", "web_pc"),
     ("user_is_login", "false"),
-    ("webcast_language", "en-US"),
+    ("webcast_language", "fr"),
     ("msToken", ""),
     ("staleTime", "600000"),
 ];
 
 const TIKTOK_WEB_USER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/102.0.5005.63 Safari/537.36";
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 fn apply_tiktok_web_headers(
     request: reqwest::RequestBuilder,
@@ -829,6 +829,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn extracts_frontity_embed_state_json() {
+        let html = r#"<script id="__FRONTITY_CONNECT_STATE__" type="application/json">{"userInfo":{"user":{"roomId":"123"}}}</script>"#;
+        let state = extract_embedded_state(html).unwrap();
+        assert_eq!(embed_profile_room_id(&state).unwrap().as_deref(), Some("123"));
+    }
+
+    #[test]
     fn embed_profile_room_id_reads_frontity_user_info() {
         let live = json!({"source":{"data":{"/embed/@demo":{"userInfo":{"user":{"roomId":"987654"}}}}}});
         let offline = json!({"userInfo":{"user":{"roomId":"0"}}});
@@ -843,6 +850,8 @@ mod tests {
         let offline = json!({"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{"roomId":"0"}}}}});
         assert_eq!(profile_room_id(&live).unwrap().as_deref(), Some("123456"));
         assert_eq!(profile_room_id(&offline).unwrap(), None);
+        let missing = json!({"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{}}}}});
+        assert!(profile_room_id(&missing).is_err());
     }
 
     #[test]
