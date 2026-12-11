@@ -745,7 +745,6 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(3)).await;
         scheduler.abort();
         let _ = scheduler.await;
-        mock_server.abort();
         let checked_creators: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM creator_live_states s
              JOIN creators c ON c.id=s.creator_id
@@ -779,6 +778,7 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(3)).await;
         video_scheduler.abort();
         let _ = video_scheduler.await;
+        mock_server.abort();
 
         let video_requests = mock_requests.load(Ordering::Relaxed);
         let synchronized_creators: i64 = sqlx::query_scalar(
