@@ -182,7 +182,7 @@ fn apply_tiktok_web_headers(
     request
         .header(header::ACCEPT, "text/html,application/json,application/protobuf")
         .header(header::USER_AGENT, TIKTOK_WEB_USER_AGENT)
-        .header(header::ACCEPT_LANGUAGE, "en-US,en; q=0.9")
+        .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
         .header(header::ORIGIN, origin)
         .header(header::REFERER, referer)
         .header(header::CACHE_CONTROL, "max-age=0")
@@ -264,7 +264,7 @@ async fn fetch_page_status(client: &Client, username: &str, base_url: &Url) -> a
     let response = client.get(page_url)
         .header(header::USER_AGENT, TIKTOK_WEB_USER_AGENT)
         .header(header::ACCEPT, "text/html,application/xhtml+xml")
-        .header(header::ACCEPT_LANGUAGE, "en-US,en; q=0.9")
+        .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
         .header(header::REFERER, base_url.as_str())
         .header(header::CACHE_CONTROL, "max-age=0")
         .send().await?;
