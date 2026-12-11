@@ -29,6 +29,19 @@ A successful CI run is necessary but does not prove that TikTok's public pages o
 - [ ] Poll leases recover after process termination and do not permanently strand creators.
 - [ ] Real-profile testing records the ten-video embed window limitation, any missed publications, detection latency and source failure rates over a sustained window.
 
+## LIVE-start monitoring acceptance
+
+- [ ] A first observation of an already-active room that started before `monitoring_started_at` is silent.
+- [ ] A room that starts at or after monitoring activation is detected on the first observation when TikTok exposes its room start timestamp; if the timestamp is absent from the status response, the public room-info fallback resolves it or the check retries without silently baselining.
+- [ ] A transition from offline to LIVE emits exactly one `tiktok.live.started` event; repeated checks and process restarts do not duplicate it.
+- [ ] A new room ID while the creator was previously LIVE is treated as a new session.
+- [ ] An unchanged LIVE room does not call the secondary room-alive endpoint on every poll.
+- [ ] A `webcast.tiktok.com` 403/429 cooldown does not suspend the primary `www.tiktok.com` status endpoint; a primary-host cooldown remains shared across creators.
+- [ ] First-observation room-check and room-info failures preserve nested upstream error details so the correct host cooldown is recorded.
+- [ ] Record actual LIVE start, detection and webhook receipt times over multiple sessions; calculate P50/P95 end-to-end latency and check-start queue delay. The internal 15-second polling target is not a real-time guarantee.
+- [ ] Verify on a real public creator that TikTok's current API and embedded page shapes still parse correctly; test primary API, public LIVE page, profile room state and embed-state fallbacks separately.
+- [ ] Confirm no API key, signing service, cookie or additional Egg variable is required for the built-in public acquisition paths.
+
 ## API and webhook acceptance
 
 - [ ] `POST /api/v1/creators`, `GET /api/v1/creators` and `DELETE /api/v1/creators/{id}` behave as documented.
