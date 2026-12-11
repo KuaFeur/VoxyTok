@@ -192,6 +192,10 @@ impl SourceAdapter {
         }
     }
 
+    pub fn is_rsshub(&self) -> bool {
+        matches!(self, Self::RssHub(_))
+    }
+
     pub async fn fetch_profile(&self, username: &str) -> std::result::Result<PublicProfile, SourceFailure> {
         match self {
             Self::TikTokPublicProfile(source) => source.fetch_profile(username).await,
