@@ -19,6 +19,12 @@ struct DueCreator {
     monitoring_started_at: Option<DateTime<Utc>>,
 }
 
+#[derive(Debug)]
+struct LiveStatusCheck {
+    status: LiveStatus,
+    shared_cooldown: Option<(i64, String)>,
+}
+
 fn json_status(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| value.as_str()?.parse().ok())
 }
@@ -26,7 +32,7 @@ fn json_status(value: &Value) -> Option<i64> {
 fn find_live_room(value: &Value) -> Option<&Value> {
     if let Some(object) = value.as_object() {
         if let Some(room) = object.get("liveRoom")
-            && room.get("status").is_some()
+            && room.get("status").and_then(json_status).is_some()
         {
             return Some(room);
         }
@@ -34,19 +40,19 @@ fn find_live_room(value: &Value) -> Option<&Value> {
         // LiveRoom key and stores status/roomId under liveRoomUserInfo.user.
         if let Some(live_room) = object.get("LiveRoom") {
             if let Some(user) = live_room.pointer("/liveRoomUserInfo/user")
-                && user.get("status").is_some()
+                && user.get("status").and_then(json_status).is_some()
             {
                 return Some(user);
             }
             if let Some(room) = live_room.pointer("/liveRoomUserInfo/liveRoom")
-                && room.get("status").is_some()
+                && room.get("status").and_then(json_status).is_some()
             {
                 return Some(room);
             }
         }
         if let Some(user_info) = object.get("liveRoomUserInfo")
             && let Some(room) = user_info.get("liveRoom")
-            && room.get("status").is_some()
+            && room.get("status").and_then(json_status).is_some()
         {
             return Some(room);
         }
@@ -249,7 +255,9 @@ async fn fetch_room_alive_status(client: &Client, room_id: &str) -> anyhow::Resu
         ])
         .send().await?;
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
-        anyhow::bail!("TikTok room check is rate-limited");
+        let retry_after = response.headers().get(header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()).unwrap_or("unknown");
+        anyhow::bail!("TikTok room check is rate-limited (Retry-After: {retry_after})");
     }
     if response.status() == StatusCode::FORBIDDEN {
         anyhow::bail!("TikTok room check denied access (HTTP 403)");
@@ -291,36 +299,40 @@ async fn fetch_page_status(client: &Client, username: &str, base_url: &Url) -> a
     parse_status_and_room(&extract_embedded_state(&html)?)
 }
 
-async fn fetch_live_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
+async fn fetch_live_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatusCheck> {
     match fetch_api_status(client, username, base_url).await {
         Ok(status) if status.is_live => {
             let Some(room_id) = status.room_id.as_deref() else {
                 return Err(anyhow::anyhow!("TikTok reports LIVE without a room ID"));
             };
             match tokio::time::timeout(Duration::from_secs(2), fetch_room_alive_status(client, room_id)).await {
-                Ok(Ok(true)) => Ok(status),
+                Ok(Ok(true)) => Ok(LiveStatusCheck { status, shared_cooldown: None }),
                 Ok(Ok(false)) => {
                     tracing::warn!(creator = %username, room_id, "TikTok LIVE API and room-alive endpoint disagree; checking public LIVE page");
                     fetch_page_status(client, username, base_url).await
+                        .map(|status| LiveStatusCheck { status, shared_cooldown: None })
                         .map_err(|page_error| anyhow::anyhow!("LIVE API reports active room {room_id}, room-alive endpoint reports offline, and public page fallback failed ({page_error})"))
                 }
                 Ok(Err(error)) => {
+                    let message = error.to_string();
+                    let shared_cooldown = shared_cooldown_seconds(&message).map(|seconds| (seconds, message));
                     tracing::debug!(creator = %username, %error, "TikTok room-alive confirmation unavailable; keeping successful LIVE API result");
-                    Ok(status)
+                    Ok(LiveStatusCheck { status, shared_cooldown })
                 }
                 Err(_) => {
                     tracing::debug!(creator = %username, "TikTok room-alive confirmation timed out after 2 seconds; keeping successful LIVE API result");
-                    Ok(status)
+                    Ok(LiveStatusCheck { status, shared_cooldown: None })
                 }
             }
         }
-        Ok(status) => Ok(status),
+        Ok(status) => Ok(LiveStatusCheck { status, shared_cooldown: None }),
         Err(api_error) => {
             if shared_cooldown_seconds(&api_error.to_string()).is_some() {
                 return Err(api_error);
             }
             tracing::debug!(creator = %username, %api_error, "TikTok LIVE API lookup failed; trying the public LIVE page");
             fetch_page_status(client, username, base_url).await
+                .map(|status| LiveStatusCheck { status, shared_cooldown: None })
                 .map_err(|page_error| anyhow::anyhow!("LIVE API failed ({api_error}); public page fallback failed ({page_error})"))
         }
     }
@@ -434,6 +446,22 @@ async fn record_failure(db: &PgPool, creator_id: Uuid, message: &str) -> anyhow:
     Ok(())
 }
 
+
+async fn record_shared_host_cooldown(db: &PgPool, cooldown_seconds: i64, message: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO source_host_states (host_key, next_attempt_at, consecutive_failures, last_error, updated_at)
+         VALUES ('tiktok.com', NOW() + ($1 * INTERVAL '1 second'), 1, $2, NOW())
+         ON CONFLICT (host_key) DO UPDATE
+         SET next_attempt_at = GREATEST(source_host_states.next_attempt_at, EXCLUDED.next_attempt_at),
+             consecutive_failures = source_host_states.consecutive_failures + 1,
+             last_error = EXCLUDED.last_error, updated_at = NOW()"
+    )
+    .bind(cooldown_seconds)
+    .bind(message.chars().take(1000).collect::<String>())
+    .execute(db).await?;
+    Ok(())
+}
+
 async fn record_success(
     db: &PgPool,
     creator: &DueCreator,
@@ -526,7 +554,13 @@ async fn poll_one(
 ) {
     let check_started = Instant::now();
     match fetch_live_status(&client, &creator.username, &base_url).await {
-        Ok(status) => {
+        Ok(check) => {
+            if let Some((cooldown_seconds, message)) = check.shared_cooldown {
+                if let Err(error) = record_shared_host_cooldown(&db, cooldown_seconds, &message).await {
+                    tracing::warn!(creator = %creator.username, %error, "could not persist TikTok room-check cooldown");
+                }
+            }
+            let status = check.status;
             let lookup_latency_ms = check_started.elapsed().as_millis() as u64;
             tracing::debug!(
                 creator = %creator.username,
@@ -695,6 +729,21 @@ mod tests {
     }
 
     #[test]
+    fn null_user_status_falls_back_to_valid_sibling_live_room_status() {
+        let value = json!({
+            "LiveRoom": {
+                "liveRoomUserInfo": {
+                    "user": {"status": null, "roomId": "ignored"},
+                    "liveRoom": {"status": 2, "roomId": "valid-room", "create_time": 1797000000}
+                }
+            }
+        });
+        let status = parse_status_and_room(&value).unwrap();
+        assert!(status.is_live);
+        assert_eq!(status.room_id.as_deref(), Some("valid-room"));
+    }
+
+    #[test]
     fn status_two_is_live_and_status_four_is_offline() {
         let live = json!({"data":{"liveRoom":{"status":2,"roomId":"123","createTime":1797000000}}});
         let offline = json!({"data":{"liveRoom":{"status":4,"roomId":"123"}}});
@@ -747,6 +796,8 @@ mod tests {
         assert_eq!(shared_cooldown_seconds("TikTok LIVE status endpoint denied access (HTTP 403)"), Some(1800));
         assert_eq!(shared_cooldown_seconds("TikTok returned TOO MANY REQUESTS"), Some(900));
         assert_eq!(shared_cooldown_seconds("TikTok returned statusCode -1: rate limit exceeded"), Some(900));
+        assert_eq!(shared_cooldown_seconds("TikTok room check is rate-limited (Retry-After: 240)"), Some(240));
+        assert_eq!(shared_cooldown_seconds("TikTok room check denied access (HTTP 403)"), Some(1800));
         assert_eq!(shared_cooldown_seconds("temporary network timeout"), None);
     }
 
