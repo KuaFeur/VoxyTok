@@ -19,12 +19,13 @@ struct DueCreator {
     monitoring_started_at: Option<DateTime<Utc>>,
     previous_is_live: Option<bool>,
     previous_room_id: Option<String>,
+    webcast_cooling_down: bool,
 }
 
 #[derive(Debug)]
 struct LiveStatusCheck {
     status: LiveStatus,
-    shared_cooldown: Option<(i64, String)>,
+    shared_cooldown: Option<(String, i64, String)>,
 }
 
 fn json_status(value: &Value) -> Option<i64> {
@@ -317,13 +318,14 @@ async fn fetch_live_status(
     base_url: &Url,
     previous_is_live: Option<bool>,
     previous_room_id: Option<&str>,
+    webcast_cooling_down: bool,
 ) -> anyhow::Result<LiveStatusCheck> {
     match fetch_api_status(client, username, base_url).await {
         Ok(status) if status.is_live => {
             // The primary LIVE status endpoint is sufficient for an unchanged
             // room. Confirm only a new/changed room to avoid a second request
             // and up to two seconds of avoidable latency on every poll.
-            if !should_confirm_live_room(previous_is_live, previous_room_id, &status) {
+            if webcast_cooling_down || !should_confirm_live_room(previous_is_live, previous_room_id, &status) {
                 return Ok(LiveStatusCheck { status, shared_cooldown: None });
             }
             let Some(room_id) = status.room_id.as_deref() else {
@@ -339,7 +341,8 @@ async fn fetch_live_status(
                 }
                 Ok(Err(error)) => {
                     let message = error.to_string();
-                    let shared_cooldown = shared_cooldown_seconds(&message).map(|seconds| (seconds, message));
+                    let shared_cooldown = shared_cooldown_seconds(&message)
+                        .map(|seconds| ("webcast.tiktok.com".to_owned(), seconds, message));
                     tracing::debug!(creator = %username, %error, "TikTok room-alive confirmation unavailable; keeping successful LIVE API result");
                     Ok(LiveStatusCheck { status, shared_cooldown })
                 }
@@ -367,7 +370,10 @@ async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<Due
     let creators = sqlx::query_as::<_, DueCreator>(
         "WITH due AS MATERIALIZED (
             SELECT c.id, c.username, c.monitoring_started_at,
-                   s.is_live AS previous_is_live, s.room_id AS previous_room_id
+                   s.is_live AS previous_is_live, s.room_id AS previous_room_id,
+                   EXISTS (SELECT 1 FROM source_host_states h
+                           WHERE h.host_key = 'webcast.tiktok.com' AND h.next_attempt_at > NOW())
+                       AS webcast_cooling_down
             FROM creators c
             LEFT JOIN creator_live_states s ON s.creator_id = c.id
             WHERE c.enabled = TRUE
@@ -375,7 +381,8 @@ async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<Due
               AND (s.lease_until IS NULL OR s.lease_until < NOW())
               AND NOT EXISTS (
                   SELECT 1 FROM source_host_states h
-                  WHERE h.host_key = 'tiktok.com' AND h.next_attempt_at > NOW()
+                  WHERE h.host_key IN ('www.tiktok.com', 'tiktok.com')
+                    AND h.next_attempt_at > NOW()
               )
             ORDER BY COALESCE(s.next_check_at, NOW()), c.created_at
             FOR UPDATE OF c SKIP LOCKED
@@ -389,7 +396,7 @@ async fn claim_due_creators(db: &PgPool, limit: usize) -> anyhow::Result<Vec<Due
             RETURNING creator_id
          )
          SELECT due.id, due.username, due.monitoring_started_at,
-                due.previous_is_live, due.previous_room_id
+                due.previous_is_live, due.previous_room_id, due.webcast_cooling_down
          FROM due JOIN claimed ON claimed.creator_id = due.id"
     )
     .bind(limit as i64)
@@ -424,6 +431,14 @@ fn shared_cooldown_seconds(message: &str) -> Option<i64> {
     None
 }
 
+fn cooldown_host_for_error(message: &str) -> &'static str {
+    if message.to_ascii_lowercase().contains("room check") {
+        "webcast.tiktok.com"
+    } else {
+        "www.tiktok.com"
+    }
+}
+
 fn creator_retry_delay_seconds(consecutive_failures: i32) -> i64 {
     // Keep individual transient failures recoverable without allowing a
     // malformed response or short network outage to silence a creator for an hour.
@@ -456,14 +471,16 @@ async fn record_failure(db: &PgPool, creator_id: Uuid, message: &str) -> anyhow:
     .execute(&mut *tx).await?;
 
     if let Some(cooldown_seconds) = shared_cooldown_seconds(message) {
+        let host_key = cooldown_host_for_error(message);
         sqlx::query(
             "INSERT INTO source_host_states (host_key, next_attempt_at, consecutive_failures, last_error, updated_at)
-             VALUES ('tiktok.com', NOW() + ($1 * INTERVAL '1 second'), 1, $2, NOW())
+             VALUES ($1, NOW() + ($2 * INTERVAL '1 second'), 1, $3, NOW())
              ON CONFLICT (host_key) DO UPDATE
              SET next_attempt_at = GREATEST(source_host_states.next_attempt_at, EXCLUDED.next_attempt_at),
                  consecutive_failures = source_host_states.consecutive_failures + 1,
                  last_error = EXCLUDED.last_error, updated_at = NOW()"
         )
+        .bind(host_key)
         .bind(cooldown_seconds)
         .bind(message.chars().take(1000).collect::<String>())
         .execute(&mut *tx).await?;
@@ -473,15 +490,16 @@ async fn record_failure(db: &PgPool, creator_id: Uuid, message: &str) -> anyhow:
 }
 
 
-async fn record_shared_host_cooldown(db: &PgPool, cooldown_seconds: i64, message: &str) -> anyhow::Result<()> {
+async fn record_shared_host_cooldown(db: &PgPool, host_key: &str, cooldown_seconds: i64, message: &str) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO source_host_states (host_key, next_attempt_at, consecutive_failures, last_error, updated_at)
-         VALUES ('tiktok.com', NOW() + ($1 * INTERVAL '1 second'), 1, $2, NOW())
+         VALUES ($1, NOW() + ($2 * INTERVAL '1 second'), 1, $3, NOW())
          ON CONFLICT (host_key) DO UPDATE
          SET next_attempt_at = GREATEST(source_host_states.next_attempt_at, EXCLUDED.next_attempt_at),
              consecutive_failures = source_host_states.consecutive_failures + 1,
              last_error = EXCLUDED.last_error, updated_at = NOW()"
     )
+    .bind(host_key)
     .bind(cooldown_seconds)
     .bind(message.chars().take(1000).collect::<String>())
     .execute(db).await?;
@@ -585,10 +603,11 @@ async fn poll_one(
         &base_url,
         creator.previous_is_live,
         creator.previous_room_id.as_deref(),
+        creator.webcast_cooling_down,
     ).await {
         Ok(check) => {
-            if let Some((cooldown_seconds, message)) = check.shared_cooldown
-                && let Err(error) = record_shared_host_cooldown(&db, cooldown_seconds, &message).await
+            if let Some((host_key, cooldown_seconds, message)) = check.shared_cooldown
+                && let Err(error) = record_shared_host_cooldown(&db, &host_key, cooldown_seconds, &message).await
             {
                 tracing::warn!(creator = %creator.username, %error, "could not persist TikTok room-check cooldown");
             }
@@ -820,6 +839,13 @@ mod tests {
             }
         });
         assert_eq!(parse_status_and_room(&value).unwrap().room_id.as_deref(), Some("789"));
+    }
+
+    #[test]
+    fn cooldowns_are_scoped_to_the_blocked_tiktok_host() {
+        assert_eq!(cooldown_host_for_error("TikTok room check is rate-limited"), "webcast.tiktok.com");
+        assert_eq!(cooldown_host_for_error("TikTok LIVE status endpoint denied access (HTTP 403)"), "www.tiktok.com");
+        assert_eq!(cooldown_host_for_error("TikTok LIVE page is rate-limited"), "www.tiktok.com");
     }
 
     #[test]
