@@ -42,22 +42,23 @@ fn failure_details(error: &SourceFailure) -> (String, String, i64) {
     }
 }
 
-async fn source_is_cooling_down(db: &PgPool, creator_id: Uuid, source_key: &str) -> anyhow::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM creator_source_states WHERE creator_id=$1 AND source_key=$2 AND status='cooldown' AND next_attempt_at>NOW())"
-    ).bind(creator_id).bind(source_key).fetch_one(db).await.map_err(Into::into)
-}
-
-async fn source_attempted_recently(db: &PgPool, creator_id: Uuid, source_key: &str) -> anyhow::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM creator_source_states WHERE creator_id=$1 AND source_key=$2 AND last_attempt_at>NOW()-($3*INTERVAL '1 second'))"
-    ).bind(creator_id).bind(source_key).bind(RSS_SOURCE_ROTATION_WINDOW_SECONDS).fetch_one(db).await.map_err(Into::into)
-}
-
-async fn host_is_cooling_down(db: &PgPool, host_key: &str) -> anyhow::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM source_host_states WHERE host_key=$1 AND next_attempt_at>NOW())"
-    ).bind(host_key).fetch_one(db).await.map_err(Into::into)
+async fn load_source_blocklists(
+    db: &PgPool,
+    creator_id: Uuid,
+    sources: &[SourceAdapter],
+) -> anyhow::Result<(HashSet<String>, HashSet<String>)> {
+    let source_keys = sources.iter().map(SourceAdapter::key).collect::<Vec<_>>();
+    let host_keys = sources.iter().map(SourceAdapter::host_key).collect::<Vec<_>>();
+    let blocked_sources = sqlx::query_scalar::<_, String>(
+        "SELECT source_key FROM creator_source_states
+         WHERE creator_id=$1 AND source_key=ANY($2)
+           AND ((status='cooldown' AND next_attempt_at>NOW())
+             OR (source_key LIKE 'rsshub:%' AND last_attempt_at>NOW()-($3*INTERVAL '1 second')))"
+    ).bind(creator_id).bind(source_keys).bind(RSS_SOURCE_ROTATION_WINDOW_SECONDS).fetch_all(db).await?;
+    let blocked_hosts = sqlx::query_scalar::<_, String>(
+        "SELECT host_key FROM source_host_states WHERE host_key=ANY($1) AND next_attempt_at>NOW()"
+    ).bind(host_keys).fetch_all(db).await?;
+    Ok((blocked_sources.into_iter().collect(), blocked_hosts.into_iter().collect()))
 }
 
 async fn record_host_success(db: &PgPool, host_key: &str) -> anyhow::Result<()> {
@@ -184,13 +185,16 @@ async fn poll_one(db: &PgPool, creator: DueCreator, sources: &[SourceAdapter], p
     let mut last_error = None;
     let mut empty_feed_candidate: Option<(PublicProfile, String)> = None;
     let mut rss_attempted = false;
+    // Load source/host cooldowns in two queries rather than querying PostgreSQL
+    // once or twice for every RSSHub instance in the 20-host pool.
+    let (blocked_source_keys, blocked_host_keys) = load_source_blocklists(db, creator.id, sources).await?;
     for source in sources {
         let source_key = source.key();
         let host_key = source.host_key();
-        if source_is_cooling_down(db, creator.id, &source_key).await? || host_is_cooling_down(db, &host_key).await? { continue; }
+        if blocked_source_keys.contains(&source_key) || blocked_host_keys.contains(&host_key) { continue; }
         let is_rsshub = source.is_rsshub();
         if is_rsshub {
-            if rss_attempted || source_attempted_recently(db, creator.id, &source_key).await? { continue; }
+            if rss_attempted { continue; }
             rss_attempted = true;
         }
         let started = std::time::Instant::now();
