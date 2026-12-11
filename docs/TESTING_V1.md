@@ -132,7 +132,7 @@ Do not treat the initial baseline as a new-video notification. TikTok's public e
 
 Use a public test creator account that you control and can start a LIVE on.
 
-1. Set `LIVE_POLL_INTERVAL_SECONDS=30` and `LIVE_MAX_CONCURRENT_CHECKS=32` (or use the Egg defaults).
+1. Use the built-in 15-second LIVE polling cadence and 32 concurrent checks; no LIVE Egg variables should be configured.
 2. Start a TikTok LIVE on the test account, then add that creator through the normal `POST /api/v1/creators` flow. No additional LIVE subscription or bot-side setting is required.
 3. Confirm the first successful LIVE check records the active room silently and sends no start notification.
 4. End that LIVE; confirm no webhook is emitted for the end.
