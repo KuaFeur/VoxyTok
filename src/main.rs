@@ -723,7 +723,7 @@ mod tests {
         let mock_requests = Arc::new(AtomicUsize::new(0));
         let mock_app = Router::new()
             .route("/api-live/user/room/", get(mock_live_status))
-            .route("/tiktok/user/@{*username}", get(mock_empty_rss))
+            .route("/{*path}", get(mock_empty_rss))
             .with_state(mock_requests.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mock_address = listener.local_addr().unwrap();
@@ -786,9 +786,9 @@ mod tests {
              WHERE username LIKE $1 || '%' AND last_successful_poll_at IS NOT NULL"
         ).bind(&video_load_prefix).fetch_one(&db).await.unwrap();
         assert!(video_requests > 32,
-            "video scheduler should refill slots immediately after completed checks");
+            "video scheduler should refill slots immediately after completed checks; requests={video_requests}");
         assert!(synchronized_creators > 32,
-            "video scheduler should process more than its initial concurrency batch");
+            "video scheduler should process more than its initial concurrency batch; synchronized={synchronized_creators}");
 
         db.close().await;
     }
