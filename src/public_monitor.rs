@@ -132,7 +132,7 @@ async fn ingest_profile(db: &PgPool, creator: &DueCreator, profile: PublicProfil
             && should_emit(first_sync, creator.monitoring_started_at.as_ref(), video.published_at.as_ref())
         {
             let publication_lag_seconds = video.published_at.as_ref()
-                .map(|published| (Utc::now() - *published).num_seconds().max(0));
+                .map(|published| (Utc::now() - published.to_owned()).num_seconds().max(0));
             sqlx::query("INSERT INTO deliveries (id,video_id) VALUES ($1,$2)")
                 .bind(Uuid::new_v4()).bind(video_id).execute(&mut *tx).await?;
             emitted.push((video.id.clone(), publication_lag_seconds));
