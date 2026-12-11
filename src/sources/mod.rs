@@ -531,7 +531,7 @@ fn attribute_value(xml: &str, tag: &str, attribute: &str) -> Option<String> {
     let start = find_local_tag(xml, tag)?;
     let end = xml[start..].find('>')? + start;
     let header = &xml[start..end];
-    let marker = format!("id=\"{script_id}\"");
+    let marker = format!("{attribute}=\"");
     let value_start = header.find(&marker)? + marker.len();
     let value_end = header[value_start..].find('"')? + value_start;
     Some(header[value_start..value_end].replace("&amp;", "&"))
