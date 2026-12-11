@@ -9,6 +9,7 @@ use crate::sources::{PublicProfile, SourceAdapter, SourceFailure};
 
 const RSS_SOURCE_ROTATION_WINDOW_SECONDS: i64 = 300;
 
+#[cfg(test)]
 fn rss_source_recently_attempted(last_attempt: Option<&DateTime<Utc>>, now: &DateTime<Utc>) -> bool {
     last_attempt.is_some_and(|last| now.signed_duration_since(last.to_owned()) < ChronoDuration::seconds(RSS_SOURCE_ROTATION_WINDOW_SECONDS))
 }
