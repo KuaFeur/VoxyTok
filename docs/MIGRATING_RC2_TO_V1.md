@@ -1,6 +1,6 @@
-# Migrate a bot from VoxyTok RC2 to V1.0.0
+# Migrate a bot from VoxyTok RC2 to V1.0.1
 
-VoxyTok V1.0.0 adds one event type: `tiktok.live.started`. Existing video notifications remain unchanged.
+V1.0.0 introduced the `tiktok.live.started` event while preserving existing video notifications. V1.0.1 keeps that same API and webhook contract and improves public LIVE/video source reliability. It adds no API key, Egg variable, or database migration. The PostgreSQL and bot-integration procedure below remains the same for V1.0.1.
 
 ## Database and embedded PostgreSQL upgrade
 
@@ -9,7 +9,7 @@ V1.0.0 uses PostgreSQL 19 for fresh installations. RC2 instances that currently 
 For an existing PostgreSQL 15 instance:
 
 1. Stop VoxyTok and take a complete, consistent backup of the application data directory and the actual PostgreSQL data directory.
-2. Update the container image to the V1.0.0 image and preserve all volume mounts and secrets.
+2. Update the container image to the V1.0.1 image and preserve all volume mounts and secrets.
 3. Start the V1 image. The entrypoint detects the PostgreSQL 15 cluster automatically; no Egg variable or manual upgrade switch is required.
 4. The entrypoint runs `pg_upgrade --check`, then performs a copy-mode upgrade from PostgreSQL 15 to 19. It never uses hard links.
 5. The original cluster is retained beside the new cluster as `postgres.pg15-backup` (or the matching sibling path when `POSTGRES_DATA_DIR` is customized).

@@ -120,7 +120,7 @@
     },
     {
       "name": "RSSHub fallback sources",
-      "description": "Comma-separated HTTPS RSSHub-compatible base URLs used as fallback instances. Defaults to three public instances; direct TikTok embed retrieval is always enabled.",
+      "description": "Optional comma-separated HTTPS RSSHub-compatible base URLs added to the built-in public pool. The built-in pool and direct TikTok retrieval are enabled automatically; no new variable or manual change is required.",
       "env_variable": "RSSHUB_BASE_URLS",
       "default_value": "https://rsshub.app,https://rsshub.rssforever.com,https://rsshub.joshrandall.net",
       "user_viewable": false,

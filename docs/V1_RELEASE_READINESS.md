@@ -25,9 +25,25 @@ A successful CI run is necessary but does not prove that TikTok's public pages o
 - [ ] A delayed source result is evaluated against the subscription start time, not merely the last poll time.
 - [ ] A 429 response honors `Retry-After`; host-wide cooldown prevents parallel creators from hammering the same upstream.
 - [ ] A failed source falls through to another configured adapter; all-source failure leaves the creator monitored and schedules retry.
+- [ ] Direct TikTok embed and server-rendered profile-page parsers run before the built-in 20-instance RSSHub fallback pool; at most one RSSHub instance is queried per creator poll and a host is not reused within five minutes.
+- [ ] RSSHub is treated as a resilience fallback, not the low-latency path, because public RSSHub route caches may be several minutes old; direct TikTok retrieval remains first.
+- [ ] Source and host cooldowns/rotation eligibility are loaded in batched database lookups rather than one query per RSSHub instance.
 - [ ] Private, missing, challenge and malformed profiles do not silently become successful empty baselines.
 - [ ] Poll leases recover after process termination and do not permanently strand creators.
 - [ ] Real-profile testing records the ten-video embed window limitation, any missed publications, detection latency and source failure rates over a sustained window.
+
+## LIVE-start monitoring acceptance
+
+- [ ] A first observation of an already-active room that started before `monitoring_started_at` is silent.
+- [ ] A room that starts at or after monitoring activation is detected on the first observation when TikTok exposes its room start timestamp; if the timestamp is absent from the status response, the public room-info fallback resolves it or the check retries without silently baselining.
+- [ ] A transition from offline to LIVE emits exactly one `tiktok.live.started` event; repeated checks and process restarts do not duplicate it.
+- [ ] A new room ID while the creator was previously LIVE is treated as a new session.
+- [ ] An unchanged LIVE room does not call the secondary room-alive endpoint on every poll.
+- [ ] A `webcast.tiktok.com` 403/429 cooldown does not suspend the primary `www.tiktok.com` status endpoint; a primary-host cooldown remains shared across creators.
+- [ ] First-observation room-check and room-info failures preserve nested upstream error details so the correct host cooldown is recorded.
+- [ ] Record actual LIVE start, detection and webhook receipt times over multiple sessions; calculate P50/P95 end-to-end latency and check-start queue delay. The internal 15-second polling target is not a real-time guarantee.
+- [ ] Verify on a real public creator that TikTok's current API and embedded page shapes still parse correctly; test primary API, public LIVE page, profile room state and embed-state fallbacks separately.
+- [ ] Confirm no API key, signing service, cookie or additional Egg variable is required for the built-in public acquisition paths.
 
 ## API and webhook acceptance
 

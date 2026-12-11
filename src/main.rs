@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Sha256;
 use sqlx::{postgres::PgPoolOptions, FromRow, PgPool};
-use std::{env, net::SocketAddr, time::Duration};
+use std::{collections::HashSet, env, net::SocketAddr, time::Duration};
 use subtle::ConstantTimeEq;
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
@@ -390,7 +390,7 @@ async fn main() -> anyhow::Result<()> {
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("VoxyTok/1.0.0-dev (+https://github.com/KuaFeur/VoxyTok)")
+        .user_agent("VoxyTok/1.0.1 (+https://github.com/KuaFeur/VoxyTok)")
         .build()?;
     let source_http=Client::builder()
         .connect_timeout(Duration::from_secs(5))
@@ -398,17 +398,46 @@ async fn main() -> anyhow::Result<()> {
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("VoxyTok/1.0.0-dev (+https://github.com/KuaFeur/VoxyTok)")
+        .user_agent("VoxyTok/1.0.1 (+https://github.com/KuaFeur/VoxyTok)")
         .build()?;
     let mut public_sources: Vec<sources::SourceAdapter> = Vec::new();
     public_sources.push(sources::SourceAdapter::TikTokPublicProfile(sources::TikTokPublicProfileSource::new(source_http.clone())));
-    let rss_bases = env::var("RSSHUB_BASE_URLS")
-        .unwrap_or_else(|_| "https://rsshub.app,https://rsshub.rssforever.com,https://rsshub.joshrandall.net".to_owned());
-    for raw_base in rss_bases.split(',').map(str::trim).filter(|value| !value.is_empty()) {
+    public_sources.push(sources::SourceAdapter::TikTokProfilePage(sources::TikTokProfilePageSource::new(source_http.clone())));
+    // Built-in community pool: no API keys or extra Egg variables required.
+    // RSSHub instances are best-effort; per-host cooldowns and per-creator rotation
+    // prevent repeated requests to a failing or recently used instance.
+    const DEFAULT_RSSHUB_BASE_URLS: &[&str] = &[
+        "https://rsshub.app",
+        "https://rsshub.rssforever.com",
+        "https://hub.slarker.me",
+        "https://rsshub.pseudoyu.com",
+        "https://rsshub.rss.tips",
+        "https://rsshub.ktachibana.party",
+        "https://rsshub.woodland.cafe",
+        "https://rss.owo.nz",
+        "https://rss.wudifeixue.com",
+        "https://yangzhi.app",
+        "https://rss.littlebaby.lol",
+        "https://rsshub.henry.wang",
+        "https://rss.peachyjoy.top",
+        "https://rsshub.speednet.icu",
+        "https://holorx.pikapod.net",
+        "https://hub.rss.direct",
+        "https://rsshub.umzzz.com",
+        "https://rsshub.isrss.com",
+        "https://rsshub.email-once.com",
+        "https://rss.datuan.dev",
+    ];
+    let configured_rss_bases = env::var("RSSHUB_BASE_URLS").unwrap_or_default();
+    let mut seen_rss_bases = HashSet::new();
+    for raw_base in configured_rss_bases.split(',').chain(DEFAULT_RSSHUB_BASE_URLS.iter().copied())
+        .map(str::trim).filter(|value| !value.is_empty()) {
         let base = Url::parse(raw_base)?;
         if base.scheme() != "https" || base.host_str().is_none() {
             anyhow::bail!("RSSHUB_BASE_URLS entries must be HTTPS URLs");
         }
+        let key = base.origin().ascii_serialization();
+        if !seen_rss_bases.insert(key) { continue; }
         public_sources.push(sources::SourceAdapter::RssHub(sources::RssProfileSource::new(source_http.clone(), base)));
     }
     // Fixed internal cadence: an RC2-to-V1 upgrade must not depend on Egg polling variables.
