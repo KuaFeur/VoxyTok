@@ -190,10 +190,9 @@ fn apply_tiktok_web_headers(
 async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> anyhow::Result<LiveStatus> {
     let endpoint = base_url.join("/api-live/user/room/")?;
     let referer = base_url.join(&format!("/@{username}/live"))?;
-    // Keep the full set of known-good web-client defaults together. The
-    // endpoint's route-specific parameters are only uniqueId and sourceType;
-    // arbitrary device IDs, region overrides and synthetic cookies can cause
-    // TikTok to reject otherwise valid requests with params_error.
+    // Use the minimal HTTP parameter set from the public Rust room resolver.
+    // Do not mix in WebSocket-only parameters or synthetic device/cookie values:
+    // TikTok may reject those combinations with params_error.
     let response = apply_tiktok_web_headers(client.get(endpoint), base_url.origin().ascii_serialization().as_str(), referer.as_str())
         .query(TIKTOK_HTTP_PARAMS)
         .query(&[
