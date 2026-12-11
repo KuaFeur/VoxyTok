@@ -227,16 +227,6 @@ async fn fetch_api_status(client: &Client, username: &str, base_url: &Url) -> an
 }
 
 
-#[cfg(test)]
-fn tiktok_web_defaults_include_required_live_api_parameters() {
-    assert!(TIKTOK_WEB_PARAMS.contains(&("aid", "1988")));
-    assert!(TIKTOK_WEB_PARAMS.contains(&("app_name", "tiktok_web")));
-    assert!(TIKTOK_WEB_PARAMS.contains(&("device_platform", "web")));
-    assert!(TIKTOK_WEB_PARAMS.contains(&("from_page", "user")));
-    assert!(TIKTOK_WEB_PARAMS.contains(&("resp_content_type", "protobuf")));
-    assert!(TIKTOK_WEB_PARAMS.contains(&("webcast_sdk_version", "1.3.0")));
-    assert!(!TIKTOK_WEB_PARAMS.iter().any(|(name, _)| *name == "device_id"));
-}
 
 fn parse_room_alive(value: &Value) -> anyhow::Result<bool> {
     let rows = value.get("data").and_then(Value::as_array)
@@ -615,6 +605,17 @@ pub async fn run(db: PgPool, client: Client, poll_interval: Duration, max_concur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiktok_web_defaults_include_required_live_api_parameters() {
+        assert!(TIKTOK_WEB_PARAMS.contains(&("aid", "1988")));
+        assert!(TIKTOK_WEB_PARAMS.contains(&("app_name", "tiktok_web")));
+        assert!(TIKTOK_WEB_PARAMS.contains(&("device_platform", "web")));
+        assert!(TIKTOK_WEB_PARAMS.contains(&("from_page", "user")));
+        assert!(TIKTOK_WEB_PARAMS.contains(&("resp_content_type", "protobuf")));
+        assert!(TIKTOK_WEB_PARAMS.contains(&("webcast_sdk_version", "1.3.0")));
+        assert!(!TIKTOK_WEB_PARAMS.iter().any(|(name, _)| *name == "device_id"));
+    }
 
     #[test]
     fn only_new_live_sessions_emit_a_start() {
