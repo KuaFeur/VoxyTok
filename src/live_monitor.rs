@@ -480,10 +480,9 @@ async fn fetch_live_status(
                 Ok(status) => Ok(LiveStatusCheck { status, shared_cooldown: None }),
                 Err(page_error) => {
                     tracing::debug!(creator = %username, %page_error, "TikTok LIVE page unavailable; trying public profile room state");
-                    tokio::time::timeout(Duration::from_secs(3), fetch_profile_room_status(client, username, base_url)).await
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok profile fallback timed out after 3 seconds")))
-                        .map(|status| LiveStatusCheck { status, shared_cooldown: None }) {
-                        Ok(check) => Ok(check),
+                    match tokio::time::timeout(Duration::from_secs(3), fetch_profile_room_status(client, username, base_url)).await
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("TikTok profile fallback timed out after 3 seconds"))) {
+                        Ok(status) => Ok(LiveStatusCheck { status, shared_cooldown: None }),
                         Err(profile_error) => {
                             tracing::debug!(creator = %username, %profile_error, "TikTok profile page unavailable; trying the embed profile state");
                             tokio::time::timeout(Duration::from_secs(3), fetch_embed_room_status(client, username, base_url)).await
