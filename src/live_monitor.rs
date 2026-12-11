@@ -389,13 +389,27 @@ fn shared_cooldown_seconds(message: &str) -> Option<i64> {
     None
 }
 
+fn creator_retry_delay_seconds(consecutive_failures: i32) -> i64 {
+    // Keep individual transient failures recoverable without allowing a
+    // malformed response or short network outage to silence a creator for an hour.
+    // Shared 429/403 cooldowns remain enforced separately per upstream host.
+    let exponent = consecutive_failures.clamp(0, 4) as u32;
+    (30_i64 * (1_i64 << exponent)).min(300)
+}
+
 async fn record_failure(db: &PgPool, creator_id: Uuid, message: &str) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
+    let failures: i32 = sqlx::query_scalar(
+        "SELECT consecutive_failures FROM creator_live_states WHERE creator_id = $1 FOR UPDATE"
+    )
+    .bind(creator_id)
+    .fetch_one(&mut *tx).await?;
+    let retry_delay = creator_retry_delay_seconds(failures);
     sqlx::query(
         "UPDATE creator_live_states
          SET consecutive_failures = consecutive_failures + 1,
              last_checked_at = NOW(),
-             next_check_at = NOW() + (LEAST(60 * (1 << LEAST(consecutive_failures, 8)), 3600) * INTERVAL '1 second'),
+             next_check_at = NOW() + ($3 * INTERVAL '1 second'),
              lease_until = NULL,
              last_error = $2,
              updated_at = NOW()
@@ -403,6 +417,7 @@ async fn record_failure(db: &PgPool, creator_id: Uuid, message: &str) -> anyhow:
     )
     .bind(creator_id)
     .bind(message.chars().take(1000).collect::<String>())
+    .bind(retry_delay)
     .execute(&mut *tx).await?;
 
     if let Some(cooldown_seconds) = shared_cooldown_seconds(message) {
@@ -674,6 +689,16 @@ mod tests {
             }
         });
         assert_eq!(parse_status_and_room(&value).unwrap().room_id.as_deref(), Some("789"));
+    }
+
+    #[test]
+    fn creator_retry_backoff_is_bounded() {
+        assert_eq!(creator_retry_delay_seconds(0), 30);
+        assert_eq!(creator_retry_delay_seconds(1), 60);
+        assert_eq!(creator_retry_delay_seconds(2), 120);
+        assert_eq!(creator_retry_delay_seconds(3), 240);
+        assert_eq!(creator_retry_delay_seconds(4), 300);
+        assert_eq!(creator_retry_delay_seconds(100), 300);
     }
 
     #[test]
